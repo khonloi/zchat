@@ -112,35 +112,43 @@ impl ZaloGuiApp {
             });
         }
 
-        let screen = ctx.screen_rect();
-        let dlg_w = (screen.width() - 24.0).clamp(240.0, 340.0);
-        let dlg_h = (screen.height() - 32.0).clamp(240.0, 380.0);
-        let mut open = true;
         let mut close_dialog = false;
         let mut next_tab = tab;
-        egui::Window::new("Cảm xúc")
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
-            .fixed_size(Vec2::new(dlg_w, dlg_h))
-            .show(ctx, |ui| {
+        let out = super::modals::show_modal(
+            ctx,
+            pal,
+            super::modals::ModalConfig {
+                id: "reactions_dialog_modal",
+                title: "Cảm xúc",
+                icon: Some(lucide::SMILE),
+                max_width: 360.0,
+                max_height: Some(380.0),
+                dismissible: true,
+                scrollable: false,
+                padding: Margin::symmetric(SPACE_LG, 14.0),
+            },
+            |ui, _iw| {
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
-                    if ui
-                        .add(
-                            egui::Button::new(
-                                RichText::new(format!("Tất cả {total}")).size(12.5).strong(),
-                            )
-                            .selected(tab.is_none()),
-                        )
-                        .clicked()
+                    if btn_pill_tab(ui, &format!("Tất cả {total}"), tab.is_none(), pal).clicked()
                     {
                         next_tab = None;
                     }
                     for s in &summaries {
                         let Some(kind) = s.r_type else { continue };
-                        let label = RichText::new(s.count.to_string()).size(12.5).strong();
+                        let selected = tab == Some(kind);
+                        let lbl_col = if selected {
+                            pal.link_text
+                        } else {
+                            pal.text_primary
+                        };
+                        let label = if selected {
+                            semibold_text(s.count.to_string(), FONT_SM, lbl_col)
+                        } else {
+                            RichText::new(s.count.to_string())
+                                .size(FONT_SM)
+                                .color(lbl_col)
+                        };
                         let tex_key = emoji_to_tex_key(&s.emoji);
                         let button = match (!tex_key.is_empty())
                             .then(|| self.emoji_textures.get(tex_key))
@@ -151,43 +159,64 @@ impl ZaloGuiApp {
                                 label,
                             ),
                             None => egui::Button::new(
-                                RichText::new(format!("{} {}", s.emoji, s.count)).size(12.5),
+                                RichText::new(format!("{} {}", s.emoji, s.count))
+                                    .size(FONT_SM)
+                                    .color(lbl_col),
                             ),
-                        };
-                        if ui.add(button.selected(tab == Some(kind))).clicked() {
+                        }
+                        .fill(if selected {
+                            pal.bg_selected
+                        } else {
+                            pal.surface_subtle
+                        })
+                        .stroke(Stroke::new(
+                            if selected { 1.4_f32 } else { 1.0_f32 },
+                            if selected { pal.primary } else { pal.border },
+                        ))
+                        .rounding(Rounding::same(RADIUS_MD))
+                        .min_size(Vec2::new(0.0, 28.0));
+                        if ui
+                            .add(button)
+                            .on_hover_cursor(CursorIcon::PointingHand)
+                            .clicked()
+                        {
                             next_tab = Some(kind);
                         }
                     }
-                    if total > 0 {
-                        let clear_btn = ui.add(egui::Button::new(
-                            RichText::new("✕ Bỏ thả cảm xúc")
-                                .size(12.0)
-                                .color(pal.danger_text),
-                        ));
-                        if clear_btn.clicked() {
-                            self.status_msg = "Đang bỏ thả cảm xúc…".into();
-                            if let Some(tx) = WORKER_TX.get() {
-                                let _ = tx.send(WorkerCmd::React {
-                                    to_id: thread_id.clone(),
-                                    is_group: self.threads[thread_idx].is_group,
-                                    msg: msg.clone(),
-                                    reaction: crate::chat::CLEAR_REACTION_CODE.to_string(),
-                                });
-                            }
-                            close_dialog = true;
+                    if total > 0
+                        && themed_button(
+                            ui,
+                            format!("{} Bỏ thả cảm xúc", lucide::X),
+                            BtnTone::DangerSoft,
+                            28.0,
+                            pal,
+                        )
+                        .clicked()
+                    {
+                        self.status_msg = "Đang bỏ thả cảm xúc…".into();
+                        if let Some(tx) = WORKER_TX.get() {
+                            let _ = tx.send(WorkerCmd::React {
+                                to_id: thread_id.clone(),
+                                is_group: self.threads[thread_idx].is_group,
+                                msg: msg.clone(),
+                                reaction: crate::chat::CLEAR_REACTION_CODE.to_string(),
+                            });
                         }
+                        close_dialog = true;
                     }
                 });
+                ui.add_space(4.0);
                 ui.separator();
+                let scroll_h = (ui.available_height() - 4.0).max(80.0);
                 egui::ScrollArea::vertical()
-                    .max_height(320.0)
+                    .max_height(scroll_h)
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         if rows.is_empty() {
                             ui.label(
                                 RichText::new("Chưa có dữ liệu cảm xúc.")
                                     .color(pal.text_muted)
-                                    .size(12.5),
+                                    .size(FONT_SM),
                             );
                         }
                         for row in &rows {
@@ -220,7 +249,7 @@ impl ZaloGuiApp {
                                     );
                                 }
                                 ui.add_space(6.0);
-                                ui.label(RichText::new(&row.name).size(13.5).color(
+                                ui.label(RichText::new(&row.name).size(FONT_MD).color(
                                     if row.unknown {
                                         pal.text_muted
                                     } else {
@@ -232,7 +261,7 @@ impl ZaloGuiApp {
                                         if *n > 1 {
                                             ui.label(
                                                 RichText::new(n.to_string())
-                                                    .size(12.0)
+                                                    .size(FONT_SM)
                                                     .color(pal.text_secondary),
                                             );
                                         }
@@ -257,9 +286,10 @@ impl ZaloGuiApp {
                             ui.add_space(4.0);
                         }
                     });
-            });
+            },
+        );
         self.reactions_tab = next_tab;
-        if !open || close_dialog {
+        if out.closed || close_dialog {
             self.reactions_dialog = None;
         }
     }

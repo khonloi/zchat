@@ -26,7 +26,8 @@ pub(crate) mod attachments;
 mod color_emoji;
 #[doc(hidden)]
 pub mod messages;
-mod modals;
+#[doc(hidden)]
+pub mod modals;
 mod os_ops;
 mod poll_card;
 mod reactions_dialog;
@@ -2325,6 +2326,7 @@ pub struct ZaloGuiApp {
     remind_pick_msg: Option<(String, String, String)>,
     remind_custom_open: bool,
     remind_custom_input: String,
+    pub(in crate::gui) remind_custom_err: Option<String>,
     /// Tin đang sửa (WaveA3): None = không sửa; Some = editor mở với text cũ.
     pub(crate) editing_message: Option<EditingMessage>,
     /// Lịch sử bản cũ đã nạp (msg_id → records) để vẽ modal (WaveA3).
@@ -2383,6 +2385,7 @@ pub struct ZaloGuiApp {
     pub(super) search_db_pending: Option<String>,
     pub(super) app_lock_busy: bool,
     pub(super) toasted_due_saved_ids: HashSet<String>,
+    pub(in crate::gui) pending_confirm: Option<modals::PendingConfirmAction>,
 }
 
 #[derive(Clone, Debug)]
@@ -2773,6 +2776,7 @@ impl ZaloGuiApp {
             remind_pick_msg: None,
             remind_custom_open: false,
             remind_custom_input: String::new(),
+            remind_custom_err: None,
             editing_message: None,
             edit_history_cache: HashMap::new(),
             edit_history_open: None,
@@ -2824,6 +2828,7 @@ impl ZaloGuiApp {
             hidden_pin_search_pending: None,
             app_lock_busy: false,
             toasted_due_saved_ids: HashSet::new(),
+            pending_confirm: None,
         };
         let mut app = app;
         let _ = app.reload_custom_sticker_packs();
@@ -7045,22 +7050,25 @@ impl ZaloGuiApp {
                             &mut self.dev_tab,
                             DevTab::Logs,
                             "Lưu lượng mạng (Logs)",
-                        );
+                        )
+                        .on_hover_cursor(CursorIcon::PointingHand);
                         ui.selectable_value(
                             &mut self.dev_tab,
                             DevTab::Scanner,
                             "Quét lỗi hệ thống (Scanner)",
-                        );
+                        )
+                        .on_hover_cursor(CursorIcon::PointingHand);
                         ui.selectable_value(
                             &mut self.dev_tab,
                             DevTab::CryptoState,
                             "Trạng thái Crypto & Keys",
-                        );
+                        )
+                        .on_hover_cursor(CursorIcon::PointingHand);
                         ui.separator();
-                        if ui.button("Làm mới quét").clicked() {
+                        if theme::btn_secondary(ui, "Làm mới quét", &pal).clicked() {
                             self.scanner_findings = logger::scan_logs();
                         }
-                        if ui.button("Xóa log").clicked() {
+                        if theme::btn_danger_soft(ui, "Xoá log", &pal).clicked() {
                             logger::clear_entries();
                             self.selected_log = None;
                             self.scanner_findings.clear();
@@ -7098,6 +7106,7 @@ impl ZaloGuiApp {
         // Auto-notification modal for new GitHub Releases (works on both Login & Chat screens)
         if !self.app_locked {
             self.render_update_notification_modal(ctx, &pal);
+            self.render_pending_confirm_modal(ctx, &pal);
         }
 
         if !self.is_window_maximized(ctx) {
@@ -7468,7 +7477,7 @@ impl ZaloGuiApp {
                         ui.label(
                             RichText::new(format!("v{}", env!("CARGO_PKG_VERSION")))
                                 .color(pal.text_muted)
-                                .size(11.0),
+                                .size(theme::FONT_XS),
                         );
                     }
 
@@ -7482,7 +7491,7 @@ impl ZaloGuiApp {
                         ui.label(
                             RichText::new(format!("·  {}", truncate_chars(&self.user_name, 18)))
                                 .color(pal.text_muted)
-                                .size(12.0),
+                                .size(theme::FONT_SM),
                         );
                     }
 
@@ -7514,11 +7523,13 @@ impl ZaloGuiApp {
                             Stroke::new(1.4_f32, close_fg),
                         );
                         let to_tray = self.hides_to_tray();
-                        let close_resp = close_resp.on_hover_text(if to_tray {
-                            "Ẩn xuống khay hệ thống (thoát: menu icon khay hoặc Ctrl+Q)"
-                        } else {
-                            "Đóng ứng dụng (Ctrl+Q)"
-                        });
+                        let close_resp = close_resp
+                            .on_hover_cursor(CursorIcon::PointingHand)
+                            .on_hover_text(if to_tray {
+                                "Ẩn xuống khay hệ thống (thoát: menu icon khay hoặc Ctrl+Q)"
+                            } else {
+                                "Đóng ứng dụng (Ctrl+Q)"
+                            });
                         if close_resp.clicked() {
                             #[cfg(windows)]
                             {
@@ -7581,6 +7592,7 @@ impl ZaloGuiApp {
                                 .rect_stroke(sq, Rounding::same(1.2), Stroke::new(1.3_f32, max_fg));
                         }
                         if max_resp
+                            .on_hover_cursor(CursorIcon::PointingHand)
                             .on_hover_text(if is_maximized {
                                 "Khôi phục kích thước"
                             } else {
@@ -7607,7 +7619,11 @@ impl ZaloGuiApp {
                             [Pos2::new(mnc.x - 5.0, mnc.y), Pos2::new(mnc.x + 5.0, mnc.y)],
                             Stroke::new(1.4_f32, min_fg),
                         );
-                        if min_resp.on_hover_text("Thu nhỏ").clicked() {
+                        if min_resp
+                            .on_hover_cursor(CursorIcon::PointingHand)
+                            .on_hover_text("Thu nhỏ")
+                            .clicked()
+                        {
                             ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
                         }
 
@@ -7622,11 +7638,11 @@ impl ZaloGuiApp {
                         } else {
                             lucide::MOON
                         };
-                        ui.painter().text(
+                        theme::draw_lucide_icon(
+                            ui.painter(),
                             th_rect.center(),
-                            egui::Align2::CENTER_CENTER,
                             th_icon,
-                            FontId::proportional(13.5),
+                            13.5,
                             if th_resp.hovered() {
                                 pal.text_primary
                             } else {
@@ -7684,11 +7700,11 @@ impl ZaloGuiApp {
                                     "Thiết lập khoá ứng dụng (App Lock)",
                                 )
                             };
-                            ui.painter().text(
+                            theme::draw_lucide_icon(
+                                ui.painter(),
                                 lock_rect.center(),
-                                egui::Align2::CENTER_CENTER,
                                 lucide::LOCK,
-                                FontId::proportional(13.5),
+                                13.5,
                                 lock_color,
                             );
                             if lock_resp
@@ -7731,12 +7747,12 @@ impl ZaloGuiApp {
                                     };
                                     let upd_pill = egui::Button::new(
                                         RichText::new(badge_txt)
-                                            .size(11.2)
+                                            .size(theme::FONT_XS)
                                             .color(pal.primary_fg)
                                             .strong(),
                                     )
                                     .fill(pal.primary)
-                                    .rounding(Rounding::same(5.0));
+                                    .rounding(Rounding::same(theme::RADIUS_PILL));
                                     let r = ui
                                         .add(upd_pill)
                                         .on_hover_cursor(CursorIcon::PointingHand)
@@ -7761,13 +7777,13 @@ impl ZaloGuiApp {
                             ui.add_space(8.0);
                             let hist_btn = egui::Button::new(
                                 RichText::new("Xem lịch sử đã lưu")
-                                    .size(11.5)
-                                    .color(pal.primary_hover)
+                                    .size(theme::FONT_XS)
+                                    .color(pal.link_text)
                                     .strong(),
                             )
                             .fill(pal.soft_tint(pal.primary))
                             .stroke(Stroke::new(1.0_f32, pal.soft_stroke(pal.primary)))
-                            .rounding(Rounding::same(5.0));
+                            .rounding(Rounding::same(theme::RADIUS_SM));
                             let r = ui
                                 .add(hist_btn)
                                 .on_hover_cursor(CursorIcon::PointingHand);
@@ -7824,7 +7840,7 @@ impl ZaloGuiApp {
                             "Đăng nhập Zalo"
                         })
                         .font(FontId::new(24.0, crate::gui::theme::font_family_semibold()))
-                        .color(pal.primary),
+                        .color(pal.link_text),
                     );
                     ui.add_space(4.0);
                     ui.label(
@@ -7845,7 +7861,7 @@ impl ZaloGuiApp {
 
                     egui::Frame::none()
                         .fill(pal.bg_elevated)
-                        .rounding(Rounding::same(16.0))
+                        .rounding(Rounding::same(theme::RADIUS_MODAL))
                         .stroke(Stroke::new(1.0_f32, pal.border))
                         .inner_margin(Margin::symmetric(pad_x, 24.0))
                         .show(ui, |ui| {
@@ -7854,8 +7870,8 @@ impl ZaloGuiApp {
                                 // Segmented Tab Switcher with smooth animated sliding pill
                                 egui::Frame::none()
                                     .fill(pal.bg_input_track)
-                                    .rounding(Rounding::same(11.0))
-                                    .inner_margin(Margin::same(4.0))
+                                    .rounding(Rounding::same(theme::RADIUS_LG))
+                                    .inner_margin(Margin::same(theme::SPACE_XS))
                                     .show(ui, |ui| {
                                         let slide_t = self.anim_bool(
                                             ui.ctx(),
@@ -7972,15 +7988,17 @@ impl ZaloGuiApp {
                                         );
                                         ui.add_space(12.0);
 
-                                        let refresh_btn = egui::Button::new(
-                                            RichText::new("Tạo / Làm mới mã QR")
-                                                .size(13.5)
-                                                .color(pal.primary_fg)
-                                                .strong(),
-                                        )
+                                        let refresh_btn = egui::Button::new(theme::semibold_text(
+                                            "Tạo / Làm mới mã QR",
+                                            theme::FONT_BODY,
+                                            pal.primary_fg,
+                                        ))
                                         .fill(pal.primary)
-                                        .rounding(Rounding::same(8.0))
-                                        .min_size(Vec2::new(card_w.min(220.0), 36.0));
+                                        .rounding(Rounding::same(theme::RADIUS_MD))
+                                        .min_size(Vec2::new(
+                                            card_w.min(220.0),
+                                            theme::BTN_HEIGHT_LG,
+                                        ));
 
                                         if ui
                                             .add_enabled(!self.login_in_progress, refresh_btn)
@@ -8000,6 +8018,7 @@ impl ZaloGuiApp {
                                         let phone_focused = ui.memory(|m| m.has_focus(phone_id));
                                         let pass_focused = ui.memory(|m| m.has_focus(pass_id));
 
+                                        let mut enter_submit = false;
                                         ui.with_layout(Layout::top_down(Align::Min), |ui| {
                                             ui.label(
                                                 RichText::new("Số điện thoại")
@@ -8046,7 +8065,7 @@ impl ZaloGuiApp {
                                             .show(
                                                 ui,
                                                 |ui| {
-                                                    ui.add_sized(
+                                                    let pass_resp = ui.add_sized(
                                                         [ui.available_width(), 22.0],
                                                         egui::TextEdit::singleline(
                                                             &mut self.password_input,
@@ -8056,35 +8075,49 @@ impl ZaloGuiApp {
                                                         .password(true)
                                                         .hint_text("Nhập mật khẩu Zalo"),
                                                     );
+                                                    enter_submit = (pass_resp.lost_focus()
+                                                        || pass_resp.has_focus())
+                                                        && ui.input(|i| i.key_pressed(Key::Enter))
+                                                        && !self.login_in_progress;
                                                 },
                                             );
                                             ui.add_space(16.0);
 
                                             if !self.login_status_msg.is_empty() {
+                                                let status_col = if self.login_in_progress
+                                                    || self.login_status_msg.starts_with("Đang")
+                                                {
+                                                    pal.text_secondary
+                                                } else {
+                                                    pal.danger_text
+                                                };
                                                 ui.label(
                                                     RichText::new(&self.login_status_msg)
-                                                        .color(pal.danger_text)
-                                                        .size(12.5),
+                                                        .color(status_col)
+                                                        .size(theme::FONT_SM),
                                                 );
-                                                ui.add_space(8.0);
+                                                ui.add_space(theme::SPACE_SM);
                                             }
                                         });
 
                                         // Render primary submit button in centered layout so its label never shifts left.
-                                        let btn = egui::Button::new(
-                                            RichText::new("Đăng nhập")
-                                                .color(pal.primary_fg)
-                                                .size(14.0)
-                                                .strong(),
-                                        )
+                                        let btn = egui::Button::new(theme::semibold_text(
+                                            "Đăng nhập",
+                                            theme::FONT_BODY,
+                                            pal.primary_fg,
+                                        ))
                                         .fill(pal.primary)
-                                        .rounding(Rounding::same(8.0))
-                                        .min_size(Vec2::new(ui.available_width(), 38.0));
+                                        .rounding(Rounding::same(theme::RADIUS_MD))
+                                        .min_size(Vec2::new(
+                                            ui.available_width(),
+                                            theme::BTN_HEIGHT_LG,
+                                        ));
 
                                         if ui
                                             .add_enabled(!self.login_in_progress, btn)
                                             .on_hover_cursor(CursorIcon::PointingHand)
                                             .clicked()
+                                            || enter_submit
                                         {
                                             self.login_in_progress = true;
                                             self.login_status_msg = "Đang kết nối…".into();
@@ -8105,13 +8138,13 @@ impl ZaloGuiApp {
                         ui.add_space(12.0);
                         let back = egui::Button::new(
                             RichText::new(format!("{}  Thoát thêm tài khoản", lucide::X))
-                                .size(13.0)
-                                .color(pal.primary),
+                                .size(theme::FONT_MD)
+                                .color(pal.link_text),
                         )
                         .fill(Color32::TRANSPARENT)
-                        .stroke(Stroke::new(1.0_f32, pal.primary.linear_multiply(0.5)))
-                        .rounding(Rounding::same(8.0))
-                        .min_size(Vec2::new(card_w.min(280.0), 34.0));
+                        .stroke(Stroke::new(1.0_f32, pal.soft_stroke(pal.primary)))
+                        .rounding(Rounding::same(theme::RADIUS_MD))
+                        .min_size(Vec2::new(card_w.min(280.0), theme::BTN_HEIGHT_LG));
                         if ui
                             .add(back)
                             .on_hover_cursor(CursorIcon::PointingHand)

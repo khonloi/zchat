@@ -6,8 +6,9 @@ use eframe::egui::{
 };
 
 use super::theme::{
-    draw_lucide_icon, font_family_semibold, lucide, render_toggle_switch, styled_input_frame,
-    ThemePalette,
+    btn_danger_solid, btn_secondary, draw_lucide_icon, font_family_semibold, lucide,
+    render_toggle_switch, semibold_text, styled_input_frame, ThemePalette, BTN_HEIGHT_MD, FONT_MD,
+    FONT_SM, RADIUS_MD, SPACE_MD, SPACE_SM, SPACE_XL,
 };
 use super::worker::{set_idle_lock_timeout_secs, WorkerCmd, WORKER_TX};
 use super::{AppLockSettingsAction, ZaloGuiApp};
@@ -1015,10 +1016,11 @@ fn render_submit_button(
             Stroke::new(1.0_f32, pal.border),
         )
     };
-    let btn = egui::Button::new(RichText::new(label).color(text_col).size(12.8).strong())
+    let btn = egui::Button::new(semibold_text(label, FONT_MD, text_col))
         .fill(fill)
         .stroke(stroke)
-        .rounding(Rounding::same(6.0));
+        .rounding(Rounding::same(RADIUS_MD))
+        .min_size(Vec2::new(0.0, BTN_HEIGHT_MD));
     let mut resp = ui.add(btn).on_hover_cursor(CursorIcon::PointingHand);
     if let Some(reason) = readiness_hint {
         resp = resp.on_hover_text(reason);
@@ -1297,226 +1299,107 @@ impl ZaloGuiApp {
             scrub_transient_ctx_state(ctx);
             return;
         }
-        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
-            ctx.data_mut(|d| {
-                d.remove_temp::<AppLockSetupModalState>(Id::new(APP_LOCK_SETUP_STATE_KEY));
-            });
-            return;
-        }
 
-        let screen = ctx.screen_rect();
-        let max_w = (screen.width() - 32.0).max(260.0);
-        let card_w = max_w.min(392.0);
-        let max_h = (screen.height() - 48.0).max(240.0);
         let mut close_modal = false;
-
-        egui::Area::new(Id::new("app_lock_setup_backdrop"))
-            .order(egui::Order::Tooltip)
-            .fixed_pos(screen.min)
-            .show(ctx, |ui| {
-                let (bg_rect, bg_resp) =
-                    ui.allocate_exact_size(screen.size(), Sense::click_and_drag());
-                ui.painter().rect_filled(
-                    bg_rect,
-                    Rounding::ZERO,
-                    if pal.is_dark {
-                        Color32::from_rgba_unmultiplied(6, 9, 16, 178)
-                    } else {
-                        Color32::from_rgba_unmultiplied(15, 23, 42, 132)
-                    },
+        let out = super::modals::show_modal(
+            ctx,
+            pal,
+            super::modals::ModalConfig {
+                id: "app_lock_setup_modal",
+                title: "Thiết lập khoá bảo mật",
+                icon: Some(lucide::SHIELD_CHECK),
+                max_width: 392.0,
+                max_height: None,
+                dismissible: true,
+                scrollable: true,
+                padding: Margin::symmetric(SPACE_XL, 18.0),
+            },
+            |ui, _inner_w| {
+                ui.label(
+                    RichText::new("Bảo vệ ứng dụng bằng PIN 4 số hoặc mật khẩu riêng.")
+                        .color(pal.text_secondary)
+                        .size(FONT_SM),
                 );
-                if bg_resp.clicked() {
-                    close_modal = true;
+                ui.add_space(SPACE_MD);
+                if render_segmented_mode_selector(ui, pal, "Loại mã khoá", &mut state.mode) {
+                    state.new_passcode.clear();
+                    state.confirm_passcode.clear();
+                    state.error = None;
+                    state.focus_step = Some(0);
+                    state.last_focused_step = Some(0);
                 }
-            });
 
-        let card_resp = egui::Area::new(Id::new("app_lock_setup_card"))
-            .order(egui::Order::Tooltip)
-            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-            .show(ctx, |ui| {
-                egui::Frame::none()
-                    .fill(pal.bg_elevated)
-                    .stroke(Stroke::new(1.2_f32, pal.border))
-                    .rounding(Rounding::same(14.0))
-                    .shadow(egui::epaint::Shadow {
-                        offset: Vec2::new(0.0, 12.0),
-                        blur: 32.0,
-                        spread: 0.0,
-                        color: Color32::from_black_alpha(if pal.is_dark { 150 } else { 70 }),
-                    })
-                    .inner_margin(Margin::symmetric(20.0, 18.0))
-                    .show(ui, |ui| {
-                        let inner_w = (card_w - 40.0).max(220.0);
-                        ui.set_width(inner_w);
-                        egui::ScrollArea::vertical()
-                            .max_height(max_h)
-                            .auto_shrink([false, true])
-                            .show(ui, |ui| {
-                                ui.horizontal(|ui| {
-                                    let (badge_rect, _) =
-                                        ui.allocate_exact_size(Vec2::splat(30.0), Sense::hover());
-                                    ui.painter().circle_filled(
-                                        badge_rect.center(),
-                                        15.0,
-                                        pal.primary.linear_multiply(0.14),
-                                    );
-                                    draw_lucide_icon(
-                                        ui.painter(),
-                                        badge_rect.center(),
-                                        lucide::SHIELD_CHECK,
-                                        15.5,
-                                        pal.primary,
-                                    );
-                                    ui.add_space(4.0);
-                                    ui.vertical(|ui| {
-                                        ui.label(
-                                            RichText::new("Thiết lập khoá bảo mật")
-                                                .font(FontId::new(15.5, font_family_semibold()))
-                                                .color(pal.text_primary),
-                                        );
-                                        ui.label(
-                                            RichText::new(
-                                                "Bảo vệ ứng dụng bằng PIN 4 số hoặc mật khẩu riêng.",
-                                            )
-                                            .color(pal.text_secondary)
-                                            .size(11.8),
-                                        );
-                                    });
-                                    ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-                                        let (x_r, x_resp) = ui.allocate_exact_size(
-                                            Vec2::splat(26.0),
-                                            Sense::click(),
-                                        );
-                                        if x_resp.hovered() {
-                                            ui.painter().rect_filled(
-                                                x_r,
-                                                Rounding::same(6.0),
-                                                pal.bg_hover,
-                                            );
-                                        }
-                                        draw_lucide_icon(
-                                            ui.painter(),
-                                            x_r.center(),
-                                            lucide::X,
-                                            14.0,
-                                            if x_resp.hovered() {
-                                                pal.text_primary
-                                            } else {
-                                                pal.text_secondary
-                                            },
-                                        );
-                                        if x_resp
-                                            .on_hover_cursor(CursorIcon::PointingHand)
-                                            .on_hover_text("Đóng (Esc)")
-                                            .clicked()
-                                        {
-                                            close_modal = true;
-                                        }
-                                    });
+                ui.add_space(SPACE_MD);
+                let (fields_changed, confirm_enter) = render_new_and_confirm_fields(
+                    ui,
+                    pal,
+                    APP_LOCK_SETUP_NEW_ID,
+                    APP_LOCK_SETUP_CONFIRM_ID,
+                    state.mode,
+                    &mut state.new_passcode,
+                    &mut state.confirm_passcode,
+                    &mut state.show_passcode,
+                    &mut state.focus_step,
+                    &mut state.last_focused_step,
+                    0,
+                    1,
+                );
+                if fields_changed {
+                    state.error = None;
+                }
+
+                ui.add_space(SPACE_MD);
+                render_setup_quick_defaults(ui, pal, &mut state);
+
+                if let Some(ref err) = state.error {
+                    ui.add_space(SPACE_SM);
+                    ui.label(RichText::new(err).color(pal.danger_text).size(FONT_SM));
+                }
+
+                ui.add_space(14.0);
+                let readiness =
+                    setup_readiness_hint(state.mode, &state.new_passcode, &state.confirm_passcode);
+                let mut submit_clicked = false;
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    submit_clicked = render_submit_button(ui, pal, "Lưu & Bật", false, readiness);
+                    ui.add_space(SPACE_SM);
+                    if btn_secondary(ui, "Huỷ", pal).clicked() {
+                        close_modal = true;
+                    }
+                });
+
+                if submit_clicked || confirm_enter {
+                    match validate_setup_submit(
+                        state.mode,
+                        &state.new_passcode,
+                        &state.confirm_passcode,
+                    ) {
+                        Err((bad_step, msg)) => {
+                            state.error = Some(msg.to_string());
+                            state.focus_step = Some(bad_step);
+                        }
+                        Ok(()) => {
+                            if let Some(tx) = super::worker::WORKER_TX.get() {
+                                self.app_lock_busy = true;
+                                let _ = tx.send(super::WorkerCmd::AppLockOp {
+                                    op: super::worker::AppLockWorkerOp::Enable {
+                                        mode: state.mode,
+                                        passcode: state.new_passcode.clone(),
+                                        lock_on_sleep: state.lock_on_sleep,
+                                        idle_timeout_secs: state.idle_timeout_secs,
+                                        hide_notifications: state.hide_notifications_when_locked,
+                                        is_onboarding: true,
+                                    },
                                 });
-
-                                ui.add_space(12.0);
-                                if render_segmented_mode_selector(
-                                    ui,
-                                    pal,
-                                    "Loại mã khoá",
-                                    &mut state.mode,
-                                ) {
-                                    state.new_passcode.clear();
-                                    state.confirm_passcode.clear();
-                                    state.error = None;
-                                    state.focus_step = Some(0);
-                                    state.last_focused_step = Some(0);
-                                }
-
-                                ui.add_space(12.0);
-                                let (fields_changed, confirm_enter) = render_new_and_confirm_fields(
-                                    ui,
-                                    pal,
-                                    APP_LOCK_SETUP_NEW_ID,
-                                    APP_LOCK_SETUP_CONFIRM_ID,
-                                    state.mode,
-                                    &mut state.new_passcode,
-                                    &mut state.confirm_passcode,
-                                    &mut state.show_passcode,
-                                    &mut state.focus_step,
-                                    &mut state.last_focused_step,
-                                    0,
-                                    1,
-                                );
-                                if fields_changed {
-                                    state.error = None;
-                                }
-
-                                ui.add_space(12.0);
-                                render_setup_quick_defaults(ui, pal, &mut state);
-
-                                if let Some(ref err) = state.error {
-                                    ui.add_space(8.0);
-                                    ui.label(
-                                        RichText::new(err)
-                                            .color(pal.danger_text)
-                                            .size(12.2),
-                                    );
-                                }
-
-                                ui.add_space(14.0);
-                                let readiness = setup_readiness_hint(
-                                    state.mode,
-                                    &state.new_passcode,
-                                    &state.confirm_passcode,
-                                );
-                                let mut submit_clicked = false;
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    submit_clicked = render_submit_button(
-                                        ui,
-                                        pal,
-                                        "Lưu & Bật",
-                                        false,
-                                        readiness,
-                                    );
-                                    if ui
-                                        .button("Huỷ")
-                                        .on_hover_cursor(CursorIcon::PointingHand)
-                                        .clicked()
-                                    {
-                                        close_modal = true;
-                                    }
-                                });
-
-                                if submit_clicked || confirm_enter {
-                                    match validate_setup_submit(
-                                        state.mode,
-                                        &state.new_passcode,
-                                        &state.confirm_passcode,
-                                    ) {
-                                        Err((bad_step, msg)) => {
-                                            state.error = Some(msg.to_string());
-                                            state.focus_step = Some(bad_step);
-                                        }
-                                        Ok(()) => {
-                                            if let Some(tx) = super::worker::WORKER_TX.get() {
-                                                self.app_lock_busy = true;
-                                                let _ = tx.send(super::WorkerCmd::AppLockOp {
-                                                    op: super::worker::AppLockWorkerOp::Enable {
-                                                        mode: state.mode,
-                                                        passcode: state.new_passcode.clone(),
-                                                        lock_on_sleep: state.lock_on_sleep,
-                                                        idle_timeout_secs: state.idle_timeout_secs,
-                                                        hide_notifications:
-                                                            state.hide_notifications_when_locked,
-                                                        is_onboarding: true,
-                                                    },
-                                                });
-                                            }
-                                        }
-                                    }
-                                }
-                            });
-                    });
-            });
-
-        ctx.move_to_top(card_resp.response.layer_id);
+                            }
+                        }
+                    }
+                }
+            },
+        );
+        if out.closed {
+            close_modal = true;
+        }
 
         if close_modal {
             ctx.data_mut(|d| {
@@ -1803,11 +1686,17 @@ impl ZaloGuiApp {
                                         {
                                             let (strip_txt, action_txt) = if is_ringing {
                                                 (
-                                                    "📲 Cuộc gọi đến — mở khoá để xem & trả lời",
+                                                    format!(
+                                                        "{} Cuộc gọi đến — mở khoá để xem & trả lời",
+                                                        lucide::PHONE_CALL
+                                                    ),
                                                     "Từ chối",
                                                 )
                                             } else {
-                                                ("📞 Cuộc gọi đang diễn ra", "Kết thúc")
+                                                (
+                                                    format!("{} Cuộc gọi đang diễn ra", lucide::PHONE_CALL),
+                                                    "Kết thúc",
+                                                )
                                             };
                                             egui::Frame::none()
                                                 .fill(pal.bg_chat_canvas)
@@ -1932,48 +1821,36 @@ impl ZaloGuiApp {
                                                         .size(11.8),
                                                     );
                                                     ui.add_space(8.0);
-                                                    ui.horizontal(|ui| {
-                                                        let confirm_btn = egui::Button::new(
-                                                            RichText::new("Xác nhận đăng xuất")
-                                                                .color(pal.primary_fg)
-                                                                .size(12.2)
-                                                                .strong(),
-                                                        )
-                                                        .fill(pal.danger)
-                                                        .rounding(Rounding::same(6.0));
-                                                        if ui
-                                                            .add(confirm_btn)
-                                                            .on_hover_cursor(
-                                                                CursorIcon::PointingHand,
+                                                    ui.with_layout(
+                                                        Layout::right_to_left(Align::Center),
+                                                        |ui| {
+                                                            if btn_danger_solid(
+                                                                ui,
+                                                                "Xác nhận đăng xuất",
+                                                                pal,
                                                             )
                                                             .clicked()
-                                                        {
-                                                            if let Some(tx) = WORKER_TX.get() {
-                                                                let _ = tx.send(
-                                                                    WorkerCmd::ForgetLockAndSignOutAll,
-                                                                );
+                                                            {
+                                                                if let Some(tx) = WORKER_TX.get() {
+                                                                    let _ = tx.send(
+                                                                        WorkerCmd::ForgetLockAndSignOutAll,
+                                                                    );
+                                                                }
+                                                                self.app_lock_ui
+                                                                    .confirm_forgot_open = false;
+                                                                self.status_msg =
+                                                                    "Đang đăng xuất toàn bộ tài khoản…"
+                                                                        .into();
                                                             }
-                                                            self.app_lock_ui.confirm_forgot_open =
-                                                                false;
-                                                            self.status_msg =
-                                                                "Đang đăng xuất toàn bộ tài khoản…"
-                                                                    .into();
-                                                        }
-                                                        if ui
-                                                            .button(
-                                                                RichText::new("Huỷ")
-                                                                    .color(pal.text_primary)
-                                                                    .size(12.2),
-                                                            )
-                                                            .on_hover_cursor(
-                                                                CursorIcon::PointingHand,
-                                                            )
-                                                            .clicked()
-                                                        {
-                                                            self.app_lock_ui.confirm_forgot_open =
-                                                                false;
-                                                        }
-                                                    });
+                                                            ui.add_space(SPACE_SM);
+                                                            if btn_secondary(ui, "Huỷ", pal)
+                                                                .clicked()
+                                                            {
+                                                                self.app_lock_ui
+                                                                    .confirm_forgot_open = false;
+                                                            }
+                                                        },
+                                                    );
                                                 });
                                         }
                                     });
@@ -2045,11 +1922,7 @@ impl ZaloGuiApp {
         );
         ui.add_space(6.0);
 
-        let secondary_fill = if pal.is_dark {
-            pal.bg_hover
-        } else {
-            Color32::from_rgb(241, 245, 249)
-        };
+        let secondary_fill = pal.surface_subtle;
 
         egui::Frame::none()
             .fill(pal.bg_elevated)
@@ -2421,11 +2294,7 @@ impl ZaloGuiApp {
                                     }
                                 }
                             }
-                            if ui
-                                .button("Huỷ")
-                                .on_hover_cursor(CursorIcon::PointingHand)
-                                .clicked()
-                            {
+                            if btn_secondary(ui, "Huỷ", pal).clicked() {
                                 self.app_lock_ui.reset_settings_drafts();
                                 form_ui = AppLockSettingsFormUi::default();
                             }
@@ -2512,11 +2381,7 @@ impl ZaloGuiApp {
                                     }
                                 }
                             }
-                            if ui
-                                .button("Huỷ")
-                                .on_hover_cursor(CursorIcon::PointingHand)
-                                .clicked()
-                            {
+                            if btn_secondary(ui, "Huỷ", pal).clicked() {
                                 self.app_lock_ui.reset_settings_drafts();
                                 form_ui = AppLockSettingsFormUi::default();
                             }

@@ -359,7 +359,7 @@ pub(in crate::gui) fn render_chat_bubble(
         } else {
             strip_markdown_syntax_for_width(&msg.text)
         };
-        let measure_sz = if recalled_plain { 13.8 } else { 14.2 };
+        let measure_sz = FONT_BODY;
         let text_w = ui.fonts(|f| {
             f.layout(
                 display_str,
@@ -433,11 +433,7 @@ pub(in crate::gui) fn render_chat_bubble(
                     Color32::TRANSPARENT
                 } else if let Some(card) = &call_card_opt {
                     if card.is_missed_or_failed {
-                        if pal.is_dark {
-                            Color32::from_rgb(38, 23, 30)
-                        } else {
-                            Color32::from_rgb(254, 242, 242)
-                        }
+                        pal.soft_tint(pal.danger)
                     } else {
                         pal.bg_elevated
                     }
@@ -450,17 +446,17 @@ pub(in crate::gui) fn render_chat_bubble(
                     Stroke::new(1.2_f32, pal.warning)
                 } else if let Some(card) = &call_card_opt {
                     let border_col = if card.is_missed_or_failed {
-                        Color32::from_rgb(239, 68, 68).linear_multiply(0.55)
+                        pal.soft_stroke(pal.danger)
                     } else {
-                        Color32::from_rgb(34, 197, 94).linear_multiply(0.55)
+                        pal.soft_stroke(pal.accent_online)
                     };
                     Stroke::new(1.2_f32, border_col)
                 } else if !pal.is_dark {
-                    Stroke::new(1.0_f32, Color32::from_rgb(199, 224, 255))
+                    Stroke::new(1.0_f32, pal.bubble_out_border)
                 } else {
                     Stroke::NONE
                 };
-                let rounding = Rounding::same(12.0);
+                let rounding = Rounding::same(RADIUS_LG);
 
                 let mut card_action = None;
                 let mut quote_action = None;
@@ -537,7 +533,7 @@ pub(in crate::gui) fn render_chat_bubble(
                                         pal.danger_text,
                                     ),
                                     crate::message_model::DeliveryState::Read if is_latest_outgoing => {
-                                        (format!("{} · Đã xem", msg.time), pal.primary)
+                                        (format!("{} · Đã xem", msg.time), pal.link_text)
                                     }
                                     _ if is_latest_outgoing => {
                                         (format!("{} · Đã nhận", msg.time), pal.bubble_out_meta)
@@ -551,14 +547,14 @@ pub(in crate::gui) fn render_chat_bubble(
                                 } else {
                                     status_str
                                 };
-                                ui.label(
-                                    RichText::new(status_str).size(11.0).color(status_col),
-                                )
-                                .on_hover_text(if msg.edited {
-                                    "Tin này đã được sửa (thu hồi + gửi lại). Mở menu chuột phải → Xem lịch sử sửa."
-                                } else {
-                                    ""
-                                });
+                                let status_resp = ui.label(
+                                    RichText::new(status_str).size(FONT_XS).color(status_col),
+                                );
+                                if msg.edited {
+                                    status_resp.on_hover_text(
+                                        "Tin này đã được sửa (thu hồi + gửi lại). Mở menu chuột phải → Xem lịch sử sửa.",
+                                    );
+                                }
                             }
                             if !vanished {
                                 if let Some(badge) = vanish_badge_label(vanish_remain) {
@@ -646,11 +642,7 @@ pub(in crate::gui) fn render_chat_bubble(
                 Color32::TRANSPARENT
             } else if let Some(card) = &call_card_opt {
                 if card.is_missed_or_failed {
-                    if pal.is_dark {
-                        Color32::from_rgb(38, 23, 30)
-                    } else {
-                        Color32::from_rgb(254, 242, 242)
-                    }
+                    pal.soft_tint(pal.danger)
                 } else {
                     pal.bg_elevated
                 }
@@ -663,15 +655,15 @@ pub(in crate::gui) fn render_chat_bubble(
                 Stroke::new(1.2_f32, pal.warning)
             } else if let Some(card) = &call_card_opt {
                 let border_col = if card.is_missed_or_failed {
-                    Color32::from_rgb(239, 68, 68).linear_multiply(0.55)
+                    pal.soft_stroke(pal.danger)
                 } else {
-                    Color32::from_rgb(34, 197, 94).linear_multiply(0.55)
+                    pal.soft_stroke(pal.accent_online)
                 };
                 Stroke::new(1.2_f32, border_col)
             } else {
                 Stroke::new(1.0_f32, pal.bubble_in_border)
             };
-            let rounding = Rounding::same(12.0);
+            let rounding = Rounding::same(RADIUS_LG);
 
             ui.vertical(|ui| {
                 ui.set_max_width(total_bubble_w);
@@ -904,80 +896,6 @@ pub enum BubbleAction {
     },
     Translate,
     TranslateFrom(&'static str),
-}
-
-/// Borderless context-menu row: icon column + label, rounded hover fill only.
-pub(in crate::gui) fn menu_item(
-    ui: &mut egui::Ui,
-    icon: &str,
-    label: &str,
-    text_color: Color32,
-) -> egui::Response {
-    let (rect, resp) =
-        ui.allocate_exact_size(Vec2::new(ui.available_width(), 30.0), Sense::click());
-    if ui.is_rect_visible(rect) {
-        if resp.hovered() {
-            ui.painter().rect_filled(
-                rect,
-                Rounding::same(6.0),
-                ui.visuals().widgets.hovered.weak_bg_fill,
-            );
-        }
-        menu_item_paint(ui, rect, icon, label, text_color);
-    }
-    resp.on_hover_cursor(CursorIcon::PointingHand)
-}
-
-pub(in crate::gui) fn menu_item_paint(
-    ui: &egui::Ui,
-    rect: Rect,
-    icon: &str,
-    label: &str,
-    text_color: Color32,
-) {
-    let painter = ui.painter();
-    let font = FontId::proportional(13.0);
-    painter.text(
-        Pos2::new(rect.left() + 18.0, rect.center().y),
-        egui::Align2::CENTER_CENTER,
-        icon,
-        font.clone(),
-        text_color,
-    );
-    painter.text(
-        Pos2::new(rect.left() + 36.0, rect.center().y),
-        egui::Align2::LEFT_CENTER,
-        label,
-        font,
-        text_color,
-    );
-}
-
-/// Text-only flyout row (no icon column).
-pub(in crate::gui) fn menu_text_item(
-    ui: &mut egui::Ui,
-    label: &str,
-    text_color: Color32,
-) -> egui::Response {
-    let (rect, resp) =
-        ui.allocate_exact_size(Vec2::new(ui.available_width(), 30.0), Sense::click());
-    if ui.is_rect_visible(rect) {
-        if resp.hovered() {
-            ui.painter().rect_filled(
-                rect,
-                Rounding::same(6.0),
-                ui.visuals().widgets.hovered.weak_bg_fill,
-            );
-        }
-        ui.painter().text(
-            Pos2::new(rect.left() + 10.0, rect.center().y),
-            egui::Align2::LEFT_CENTER,
-            label,
-            FontId::proportional(13.0),
-            text_color,
-        );
-    }
-    resp.on_hover_cursor(CursorIcon::PointingHand)
 }
 
 pub(in crate::gui) const BUBBLE_CTX_MENU_KEY: &str = "active_bubble_context_menu";
@@ -1254,21 +1172,8 @@ pub(in crate::gui) fn bubble_context_menu(
         .order(egui::Order::Foreground)
         .fixed_pos(pos)
         .show(ui.ctx(), |ui| {
-            let frame_resp = egui::Frame::none()
-                .fill(if pal.is_dark {
-                    Color32::from_rgb(33, 37, 43)
-                } else {
-                    Color32::WHITE
-                })
-                .stroke(Stroke::new(1.0_f32, pal.border))
-                .rounding(Rounding::same(8.0))
-                .shadow(egui::epaint::Shadow {
-                    offset: Vec2::new(0.0, 4.0),
-                    blur: 16.0,
-                    spread: 0.0,
-                    color: Color32::from_black_alpha(if pal.is_dark { 130 } else { 45 }),
-                })
-                .inner_margin(Margin::symmetric(10.0, 10.0))
+            let frame_resp = floating_popup_frame(pal)
+                .inner_margin(Margin::same(10.0))
                 .show(ui, |ui| {
                     ui.set_width(menu_w);
                     ui.spacing_mut().item_spacing = Vec2::new(0.0, 1.0);
@@ -1297,55 +1202,70 @@ pub(in crate::gui) fn bubble_context_menu(
                                         .rounding(Rounding::same(4.0)),
                                 )
                             };
-                            let clicked = btn_resp.clicked();
-                            btn_resp.on_hover_text(tooltip);
-                            if clicked {
+                            let btn_resp = btn_resp
+                                .on_hover_cursor(CursorIcon::PointingHand)
+                                .on_hover_text(tooltip);
+                            if btn_resp.clicked() {
                                 action = Some(BubbleAction::React(code));
                                 close_menu = true;
                             }
                         }
                         if has_reactions {
-                            let clear_resp = ui.add(
-                                egui::Button::new(
-                                    RichText::new("✕").size(13.0).color(pal.text_muted),
+                            let clear_resp = ui
+                                .add(
+                                    egui::Button::new(
+                                        RichText::new(lucide::X).size(13.0).color(pal.text_muted),
+                                    )
+                                    .fill(Color32::TRANSPARENT)
+                                    .min_size(Vec2::splat(20.0))
+                                    .rounding(Rounding::same(4.0)),
                                 )
-                                .fill(Color32::TRANSPARENT)
-                                .min_size(Vec2::splat(20.0))
-                                .rounding(Rounding::same(4.0)),
-                            );
-                            let clear_clicked = clear_resp.clicked();
-                            clear_resp.on_hover_text("Bỏ thả cảm xúc");
-                            if clear_clicked {
+                                .on_hover_cursor(CursorIcon::PointingHand)
+                                .on_hover_text("Bỏ thả cảm xúc");
+                            if clear_resp.clicked() {
                                 action =
                                     Some(BubbleAction::React(crate::chat::CLEAR_REACTION_CODE));
                                 close_menu = true;
                             }
                         }
                     });
-                    ui.separator();
+                    context_menu_divider(ui, pal);
+                    let row = |ui: &mut egui::Ui, icon: &str, label: &str, tone: MenuItemTone| {
+                        context_menu_item_ex(
+                            ui,
+                            label,
+                            MenuItemOpts {
+                                icon: Some(icon),
+                                trailing_icon: None,
+                                tone,
+                                enabled: true,
+                            },
+                            pal,
+                        )
+                    };
                     if has_reactions
                         && !vanished
-                        && menu_item(ui, "✕", "Bỏ thả cảm xúc", pal.danger_text).clicked()
+                        && row(ui, lucide::X, "Bỏ thả cảm xúc", MenuItemTone::Danger).clicked()
                     {
                         action = Some(BubbleAction::React(crate::chat::CLEAR_REACTION_CODE));
                         close_menu = true;
                     }
                     if !vanished
-                        && menu_item(ui, lucide::QUOTE, "Trả lời", pal.text_primary).clicked()
+                        && row(ui, lucide::QUOTE, "Trả lời", MenuItemTone::Normal).clicked()
                     {
                         action = Some(BubbleAction::Reply);
                         close_menu = true;
                     }
 
                     if !vanished
-                        && menu_item(ui, lucide::FORWARD, "Chia sẻ", pal.text_primary).clicked()
+                        && row(ui, lucide::FORWARD, "Chia sẻ", MenuItemTone::Normal).clicked()
                     {
                         action = Some(BubbleAction::Forward);
                         close_menu = true;
                     }
 
                     if !vanished
-                        && menu_item(ui, lucide::COPY, "Copy tin nhắn", pal.text_primary).clicked()
+                        && row(ui, lucide::COPY, "Copy tin nhắn", MenuItemTone::Normal).clicked()
                     {
                         ui.ctx().copy_text(msg.text.clone());
                         close_menu = true;
@@ -1355,44 +1275,45 @@ pub(in crate::gui) fn bubble_context_menu(
                     // MyMemory autodetect không đáng tin).
                     if !vanished && !msg.text.trim().is_empty() {
                         if msg.translation.is_some() {
-                            if menu_item(ui, lucide::GLOBE, "Ẩn bản dịch", pal.text_primary)
-                                .clicked()
+                            if row(ui, lucide::GLOBE, "Ẩn bản dịch", MenuItemTone::Normal).clicked()
                             {
                                 action = Some(BubbleAction::Translate);
                                 close_menu = true;
                             }
                         } else if pending_translate {
-                            ui.add_enabled_ui(false, |ui| {
-                                menu_item(ui, lucide::GLOBE, "Đang dịch…", pal.text_muted);
-                            });
+                            let _ = context_menu_item_ex(
+                                ui,
+                                "Đang dịch…",
+                                MenuItemOpts {
+                                    icon: Some(lucide::GLOBE),
+                                    trailing_icon: None,
+                                    tone: MenuItemTone::Normal,
+                                    enabled: false,
+                                },
+                                pal,
+                            );
                         } else {
                             let sub_open: bool = ui
                                 .ctx()
                                 .data(|d| d.get_temp(translate_sub_key).unwrap_or(false));
-                            let resp =
-                                menu_item(ui, lucide::GLOBE, "Dịch tin nhắn", pal.text_primary);
+                            let resp = context_menu_item_ex(
+                                ui,
+                                "Dịch tin nhắn",
+                                MenuItemOpts {
+                                    icon: Some(lucide::GLOBE),
+                                    trailing_icon: Some(lucide::CHEVRON_RIGHT),
+                                    tone: MenuItemTone::Normal,
+                                    enabled: true,
+                                },
+                                pal,
+                            );
                             if sub_open && !resp.hovered() {
-                                // Keep the row highlighted while its flyout is open.
-                                ui.painter().rect_filled(
+                                ui.painter().rect_stroke(
                                     resp.rect,
-                                    Rounding::same(6.0),
-                                    ui.visuals().widgets.hovered.weak_bg_fill,
-                                );
-                                menu_item_paint(
-                                    ui,
-                                    resp.rect,
-                                    lucide::GLOBE,
-                                    "Dịch tin nhắn",
-                                    pal.text_primary,
+                                    Rounding::same(RADIUS_SM),
+                                    Stroke::new(1.0_f32, pal.soft_stroke(pal.primary)),
                                 );
                             }
-                            ui.painter().text(
-                                Pos2::new(resp.rect.right() - 12.0, resp.rect.center().y),
-                                egui::Align2::CENTER_CENTER,
-                                lucide::CHEVRON_RIGHT,
-                                FontId::proportional(12.0),
-                                pal.text_muted,
-                            );
                             if resp.clicked() {
                                 action = Some(BubbleAction::TranslateFrom("auto"));
                                 close_menu = true;
@@ -1413,7 +1334,7 @@ pub(in crate::gui) fn bubble_context_menu(
                     } else {
                         "Ghim tin nhắn"
                     };
-                    if menu_item(ui, lucide::PIN, pin_label, pal.text_primary).clicked() {
+                    if row(ui, lucide::PIN, pin_label, MenuItemTone::Normal).clicked() {
                         action = Some(BubbleAction::TogglePin);
                         close_menu = true;
                     }
@@ -1423,22 +1344,32 @@ pub(in crate::gui) fn bubble_context_menu(
                     } else {
                         "Lưu tin nhắn"
                     };
-                    if menu_item(ui, lucide::STAR, star_label, pal.text_primary).clicked() {
+                    if row(ui, lucide::STAR, star_label, MenuItemTone::Normal).clicked() {
                         action = Some(BubbleAction::ToggleStar);
                         close_menu = true;
                     }
 
                     if !vanished
-                        && menu_item(ui, lucide::BELL, "Nhắc tôi về tin này", pal.text_primary)
-                            .clicked()
+                        && row(
+                            ui,
+                            lucide::BELL,
+                            "Nhắc tôi về tin này",
+                            MenuItemTone::Normal,
+                        )
+                        .clicked()
                     {
                         action = Some(BubbleAction::RemindMessage);
                         close_menu = true;
                     }
 
                     if !vanished
-                        && menu_item(ui, lucide::BELL, "Hẹn giờ / Nhắc hẹn", pal.text_primary)
-                            .clicked()
+                        && row(
+                            ui,
+                            lucide::CLOCK,
+                            "Hẹn giờ / Nhắc hẹn",
+                            MenuItemTone::Normal,
+                        )
+                        .clicked()
                     {
                         action = Some(BubbleAction::ScheduleReminder);
                         close_menu = true;
@@ -1446,7 +1377,7 @@ pub(in crate::gui) fn bubble_context_menu(
 
                     if !vanished && is_zalo_photo_message(msg) {
                         if let Some(thumb_url) = photo_primary_url(msg) {
-                            if menu_item(ui, lucide::SEARCH, "Xem ảnh phóng to", pal.text_primary)
+                            if row(ui, lucide::SEARCH, "Xem ảnh phóng to", MenuItemTone::Normal)
                                 .clicked()
                             {
                                 action = Some(BubbleAction::OpenImagePopup {
@@ -1474,7 +1405,7 @@ pub(in crate::gui) fn bubble_context_menu(
                                 });
                                 close_menu = true;
                             }
-                            if menu_item(ui, lucide::DOWNLOAD, "Tải ảnh về máy", pal.text_primary)
+                            if row(ui, lucide::DOWNLOAD, "Tải ảnh về máy", MenuItemTone::Normal)
                                 .clicked()
                             {
                                 action = Some(BubbleAction::SaveMedia {
@@ -1506,11 +1437,11 @@ pub(in crate::gui) fn bubble_context_menu(
                             if matches!(
                                 classify_attachment(msg),
                                 Some(AttachmentKind::Voice | AttachmentKind::Audio)
-                            ) && menu_item(
+                            ) && row(
                                 ui,
                                 lucide::MIC,
                                 "Nghe tin nhắn thoại",
-                                pal.text_primary,
+                                MenuItemTone::Normal,
                             )
                             .clicked()
                             {
@@ -1528,7 +1459,7 @@ pub(in crate::gui) fn bubble_context_menu(
                                 Some(AttachmentKind::Image | AttachmentKind::Video)
                             );
                             if is_media {
-                                if menu_item(ui, lucide::DOWNLOAD, "Tải về máy", pal.text_primary)
+                                if row(ui, lucide::DOWNLOAD, "Tải về máy", MenuItemTone::Normal)
                                     .clicked()
                                 {
                                     action = Some(BubbleAction::SaveMedia {
@@ -1537,7 +1468,7 @@ pub(in crate::gui) fn bubble_context_menu(
                                     });
                                     close_menu = true;
                                 }
-                            } else if menu_item(ui, lucide::PAPERCLIP, &label, pal.text_primary)
+                            } else if row(ui, lucide::PAPERCLIP, &label, MenuItemTone::Normal)
                                 .clicked()
                             {
                                 action = Some(BubbleAction::DownloadFile {
@@ -1549,42 +1480,41 @@ pub(in crate::gui) fn bubble_context_menu(
                         }
                     }
 
-                    ui.separator();
-
-                    // recall + gửi mới (hạn chế: bên kia thấy thu hồi + tin mới).
-                    {
-                        if crate::chat::can_edit_message(msg, now_ms)
-                            && menu_item(ui, lucide::SLIDERS, "Sửa", pal.text_primary).clicked()
+                    let show_edit = crate::chat::can_edit_message(msg, now_ms);
+                    let show_hist = msg.is_outgoing && msg.edited;
+                    if show_edit || show_hist {
+                        context_menu_divider(ui, pal);
+                        if show_edit
+                            && row(ui, lucide::SLIDERS, "Sửa", MenuItemTone::Normal).clicked()
                         {
                             action = Some(BubbleAction::EditMessage);
                             close_menu = true;
                         }
-                        if msg.is_outgoing
-                            && msg.edited
-                            && menu_item(ui, "🕘", "Xem lịch sử sửa", pal.text_primary).clicked()
+                        if show_hist
+                            && row(ui, lucide::CLOCK, "Xem lịch sử sửa", MenuItemTone::Normal)
+                                .clicked()
                         {
                             action = Some(BubbleAction::ShowEditHistory);
                             close_menu = true;
                         }
                     }
 
-                    ui.separator();
+                    context_menu_divider(ui, pal);
                     if !vanished
                         && msg.is_outgoing
                         && msg.text.trim() != "[Tin nhắn đã thu hồi]"
                         && !msg.text.starts_with("[Đã thu hồi]")
-                        && menu_item(ui, lucide::BAN, "Thu hồi", Color32::from_rgb(249, 115, 22))
-                            .clicked()
+                        && row(ui, lucide::BAN, "Thu hồi", MenuItemTone::Warning).clicked()
                     {
                         action = Some(BubbleAction::RecallForEveryone);
                         close_menu = true;
                     }
 
-                    if menu_item(
+                    if row(
                         ui,
                         lucide::TRASH_2,
-                        "Xóa chỉ ở phía tôi",
-                        Color32::from_rgb(239, 68, 68),
+                        "Xoá chỉ ở phía tôi",
+                        MenuItemTone::Danger,
                     )
                     .clicked()
                     {
@@ -1648,27 +1578,14 @@ pub(in crate::gui) fn bubble_context_menu(
                 .order(egui::Order::Foreground)
                 .fixed_pos(fly_pos)
                 .show(ui.ctx(), |ui| {
-                    egui::Frame::none()
-                        .fill(if pal.is_dark {
-                            Color32::from_rgb(33, 37, 43)
-                        } else {
-                            Color32::WHITE
-                        })
-                        .stroke(Stroke::new(1.0_f32, pal.border))
-                        .rounding(Rounding::same(8.0))
-                        .shadow(egui::epaint::Shadow {
-                            offset: Vec2::new(0.0, 4.0),
-                            blur: 16.0,
-                            spread: 0.0,
-                            color: Color32::from_black_alpha(if pal.is_dark { 130 } else { 45 }),
-                        })
+                    floating_popup_frame(pal)
                         .inner_margin(Margin::same(6.0))
                         .show(ui, |ui| {
                             ui.set_width(FLY_W);
                             ui.spacing_mut().item_spacing = Vec2::new(0.0, 1.0);
                             ui.label(
                                 RichText::new("Dịch từ ngôn ngữ")
-                                    .size(11.5)
+                                    .size(FONT_XS)
                                     .color(pal.text_muted),
                             );
                             for (code, label) in [
@@ -1682,7 +1599,19 @@ pub(in crate::gui) fn bubble_context_menu(
                                 ("de", "Tiếng Đức"),
                                 ("ru", "Tiếng Nga"),
                             ] {
-                                if menu_text_item(ui, label, pal.text_primary).clicked() {
+                                if context_menu_item_ex(
+                                    ui,
+                                    label,
+                                    MenuItemOpts {
+                                        icon: None,
+                                        trailing_icon: None,
+                                        tone: MenuItemTone::Normal,
+                                        enabled: true,
+                                    },
+                                    pal,
+                                )
+                                .clicked()
+                                {
                                     action = Some(BubbleAction::TranslateFrom(code));
                                     close_menu = true;
                                 }
@@ -1883,15 +1812,11 @@ pub(in crate::gui) fn render_quote_block_with_media(
     } else {
         (pal.bubble_in_text, pal.bubble_in_meta)
     };
-    let bar_col = Color32::from_rgb(102, 166, 255);
-    let bg_col = if outgoing && pal.is_dark {
-        Color32::from_rgba_unmultiplied(0, 0, 0, 42)
-    } else if outgoing {
-        Color32::from_rgba_unmultiplied(255, 255, 255, 150)
-    } else if pal.is_dark {
-        Color32::from_rgba_unmultiplied(0, 0, 0, 42)
+    let bar_col = pal.link_text;
+    let bg_col = if outgoing {
+        pal.quote_bg_out
     } else {
-        Color32::from_rgb(229, 241, 255)
+        pal.quote_bg_in
     };
 
     let empty_failed = HashMap::new();
@@ -2142,20 +2067,7 @@ pub(in crate::gui) fn render_hover_reaction_bar(
         .default_size(Vec2::new(bar_w, bar_h))
         .fixed_pos(Pos2::new(x, y))
         .show(ui.ctx(), |ui| {
-            egui::Frame::none()
-                .fill(if pal.is_dark {
-                    Color32::from_rgb(33, 37, 43)
-                } else {
-                    Color32::WHITE
-                })
-                .stroke(Stroke::new(1.0_f32, pal.border))
-                .rounding(Rounding::same(8.0))
-                .shadow(egui::epaint::Shadow {
-                    offset: Vec2::new(0.0, 2.0),
-                    blur: 8.0,
-                    spread: 0.0,
-                    color: Color32::from_black_alpha(if pal.is_dark { 100 } else { 28 }),
-                })
+            floating_popup_frame(pal)
                 .inner_margin(Margin::symmetric(5.0, 2.0))
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
@@ -2179,12 +2091,12 @@ pub(in crate::gui) fn render_hover_reaction_bar(
                                 Color32::WHITE,
                             );
                         } else {
-                            ui.painter().text(
+                            draw_lucide_icon(
+                                ui.painter(),
                                 h_rect.center(),
-                                egui::Align2::CENTER_CENTER,
-                                "❤",
-                                FontId::proportional(13.0),
-                                pal.danger,
+                                lucide::HEART,
+                                13.0,
+                                pal.danger_text,
                             );
                         }
                         if h_resp
@@ -2257,11 +2169,13 @@ pub(in crate::gui) fn render_hover_reaction_bar(
                         } else {
                             pal.text_secondary
                         };
-                        let mc = m_rect.center();
-                        for dx in [-4.2_f32, 0.0, 4.2] {
-                            ui.painter()
-                                .circle_filled(Pos2::new(mc.x + dx, mc.y), 1.4, dot_col);
-                        }
+                        draw_lucide_icon(
+                            ui.painter(),
+                            m_rect.center(),
+                            lucide::ELLIPSIS,
+                            14.0,
+                            dot_col,
+                        );
                         let menu_anchor = m_rect.left_bottom();
                         if m_resp
                             .on_hover_cursor(CursorIcon::PointingHand)
@@ -2375,9 +2289,9 @@ pub(in crate::gui) fn render_reactions(
                 // One compact pill like Zalo: up to 3 icons + the total. Separate pills per icon
                 // grew wider than a sticker bubble and were clipped at the window edge.
                 let fr_resp = egui::Frame::none()
-                    .fill(pal.bg_elevated)
+                    .fill(pal.surface_subtle)
                     .stroke(Stroke::new(1.0_f32, pal.border))
-                    .rounding(Rounding::same(17.5))
+                    .rounding(Rounding::same(RADIUS_PILL))
                     .inner_margin(Margin::symmetric(8.0, 3.0))
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {

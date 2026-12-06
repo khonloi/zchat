@@ -2,14 +2,15 @@
 
 mod common;
 
-use eframe::egui::{self, Color32, Key};
+use eframe::egui::{self, Color32, Key, Pos2, Rect, Vec2};
 use std::collections::{HashMap, HashSet};
 use tokio::io::AsyncWriteExt;
 use zalo_rust::chat::ChatMessage;
 use zalo_rust::gui::messages::{
     egui_paste_event_triggered, render_doc_card, AttachmentKind, BubbleAction, ClipboardPasteGate,
 };
-use zalo_rust::gui::theme::ThemePalette;
+use zalo_rust::gui::modals::shell::{show_modal, ModalConfig};
+use zalo_rust::gui::theme::{contrast_ratio, ThemePalette};
 use zalo_rust::gui::worker::stream_response_to_unique_file;
 use zalo_rust::gui::{
     format_simple_tray_notification, push_thread_chat_notification, AppSettings, TrayBubbleMode,
@@ -347,4 +348,98 @@ async fn stream_response_to_unique_file_removes_partial_file_on_truncated_stream
 
     server.await.unwrap();
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn theme_palettes_meet_wcag_aa_contrast() {
+    for (name, pal) in [
+        ("dark", ThemePalette::dark()),
+        ("light", ThemePalette::light()),
+    ] {
+        for (pair_name, fg, bg, min_ratio) in pal.wcag_aa_contrast_pairs() {
+            let ratio = contrast_ratio(fg, bg);
+            assert!(
+                ratio >= min_ratio,
+                "{name} palette failed WCAG AA for {pair_name}: {ratio:.2} < {min_ratio:.2}"
+            );
+        }
+    }
+}
+
+#[test]
+fn modal_shell_clamps_within_480x360_viewport() {
+    let ctx = egui::Context::default();
+    let pal = ThemePalette::light();
+    let viewport = Rect::from_min_size(Pos2::ZERO, Vec2::new(480.0, 360.0));
+    let mut outcome_opt = None;
+    let _ = ctx.run(
+        egui::RawInput {
+            screen_rect: Some(viewport),
+            ..Default::default()
+        },
+        |ctx| {
+            let outcome = show_modal(
+                ctx,
+                &pal,
+                ModalConfig::standard("test_compact_modal", "Cài đặt thử nghiệm", 900.0),
+                |ui, inner_w| {
+                    assert!(
+                        (120.0..=480.0).contains(&inner_w),
+                        "inner width {inner_w} out of safe range on 480x360 viewport"
+                    );
+                    ui.label("Nội dung dài trong hộp thoại kiểm tra responsive.");
+                },
+            );
+            outcome_opt = Some(outcome);
+        },
+    );
+    let outcome = outcome_opt.expect("modal outcome recorded");
+    assert!(!outcome.closed);
+    assert!(
+        outcome.card_rect.width() <= 480.0,
+        "modal width {:.1} exceeded 480.0",
+        outcome.card_rect.width()
+    );
+    assert!(
+        outcome.card_rect.height() <= 360.0,
+        "modal height {:.1} exceeded 360.0",
+        outcome.card_rect.height()
+    );
+    assert!(
+        outcome.card_rect.left() >= 0.0 && outcome.card_rect.right() <= 480.0,
+        "modal horizontally escaped viewport: {:?}",
+        outcome.card_rect
+    );
+    assert!(
+        outcome.card_rect.top() >= 0.0 && outcome.card_rect.bottom() <= 360.0,
+        "modal vertically escaped viewport: {:?}",
+        outcome.card_rect
+    );
+}
+
+#[test]
+fn doc_preview_card_renders_cleanly_in_light_and_dark_themes() {
+    let ctx = egui::Context::default();
+    let msg = ChatMessage {
+        id: "preview-theme-smoke".to_string(),
+        ..Default::default()
+    };
+    for pal in [ThemePalette::light(), ThemePalette::dark()] {
+        let out = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let _ = render_doc_card(
+                    ui,
+                    &msg,
+                    AttachmentKind::Pdf,
+                    "bao-cao-tai-chinh.pdf",
+                    pal.text_primary_color(),
+                    &pal,
+                    Some("Dòng xem trước tài liệu"),
+                    false,
+                    None,
+                );
+            });
+        });
+        assert!(!out.shapes.is_empty());
+    }
 }

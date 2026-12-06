@@ -1293,6 +1293,12 @@ impl ZaloGuiApp {
             }
         }
 
+        if ui
+            .ctx()
+            .input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape))
+        {
+            self.sticker_picker_open = false;
+        }
         let open_t = self.anim_bool(
             ui.ctx(),
             Id::new("sticker_picker_open_anim"),
@@ -1325,7 +1331,7 @@ impl ZaloGuiApp {
                         let active = self.sticker_tab == tab;
                         let btn = egui::Button::new(
                             RichText::new(title)
-                                .size(12.2)
+                                .size(FONT_SM)
                                 .color(if active {
                                     pal.primary_fg
                                 } else {
@@ -1338,7 +1344,7 @@ impl ZaloGuiApp {
                             1.0_f32,
                             if active { pal.primary } else { pal.border },
                         ))
-                        .rounding(Rounding::same(6.0));
+                        .rounding(Rounding::same(RADIUS_SM));
                         if ui
                             .add(btn)
                             .on_hover_cursor(CursorIcon::PointingHand)
@@ -1348,11 +1354,7 @@ impl ZaloGuiApp {
                         }
                     }
 
-                    if ui
-                        .small_button(format!("{} Đóng", lucide::X))
-                        .on_hover_cursor(CursorIcon::PointingHand)
-                        .clicked()
-                    {
+                    if btn_secondary(ui, format!("{} Đóng", lucide::X), pal).clicked() {
                         self.sticker_picker_open = false;
                     }
                 });
@@ -1388,7 +1390,7 @@ impl ZaloGuiApp {
                                     1.0_f32,
                                     if active { pal.primary } else { pal.border },
                                 ))
-                                .rounding(Rounding::same(6.0));
+                                .rounding(Rounding::same(RADIUS_SM));
                                 if ui
                                     .add(btn)
                                     .on_hover_cursor(CursorIcon::PointingHand)
@@ -1419,22 +1421,26 @@ impl ZaloGuiApp {
                         ui.horizontal_wrapped(|ui| {
                             ui.label(
                                 RichText::new("Lọc bộ nhãn:")
-                                    .size(12.0)
+                                    .size(FONT_SM)
                                     .color(pal.text_secondary),
                             );
-                            ui.add(
-                                egui::TextEdit::singleline(&mut self.sticker_store_filter)
-                                    .hint_text("Tìm trong 390+ bộ nhãn Zalo (VD: Zapy, Mèo, Gấu, Tết…)")
-                                    .desired_width(filter_w),
-                            );
+                            let sf_id = Id::new("sticker_store_filter_input");
+                            let sf_focused = ui.memory(|m| m.has_focus(sf_id));
+                            styled_input_frame(pal, sf_focused).show(ui, |ui| {
+                                ui.add_sized(
+                                    [filter_w, 22.0],
+                                    egui::TextEdit::singleline(&mut self.sticker_store_filter)
+                                        .id(sf_id)
+                                        .frame(false)
+                                        .hint_text("Tìm trong 390+ bộ nhãn Zalo (VD: Zapy, Mèo, Gấu, Tết…)"),
+                                );
+                            });
                             if !self.sticker_store_filter.is_empty()
-                                && ui.small_button("Xóa").clicked()
+                                && btn_secondary(ui, "Xoá", pal).clicked()
                             {
                                 self.sticker_store_filter.clear();
                             }
-                            if ui
-                                .small_button(format!("{} Tải lại kho", lucide::REFRESH))
-                                .on_hover_cursor(CursorIcon::PointingHand)
+                            if btn_secondary(ui, format!("{} Tải lại kho", lucide::REFRESH), pal)
                                 .clicked()
                             {
                                 self.sticker_store_loading = true;
@@ -1463,10 +1469,12 @@ impl ZaloGuiApp {
                                         .color(pal.text_muted),
                                 );
                                 ui.add_space(8.0);
-                                if ui
-                                    .button(format!("{} Thử tải lại kho", lucide::REFRESH))
-                                    .on_hover_cursor(CursorIcon::PointingHand)
-                                    .clicked()
+                                if btn_secondary(
+                                    ui,
+                                    format!("{} Thử tải lại kho", lucide::REFRESH),
+                                    pal,
+                                )
+                                .clicked()
                                 {
                                     self.sticker_store_loading = true;
                                     if let Some(tx) = WORKER_TX.get() {
@@ -1612,19 +1620,23 @@ impl ZaloGuiApp {
                         let mut trigger_kw: Option<String> = None;
                         let search_w = (ui.available_width() - 90.0).clamp(130.0, 250.0);
                         ui.horizontal_wrapped(|ui| {
-                            let te = egui::TextEdit::singleline(&mut self.sticker_search_query)
-                                .hint_text("Gõ để tự động tìm nhãn dán (xin chào, cảm ơn, khóc, nhớ, cố lên, mệt quá…)")
-                                .desired_width(search_w);
-                            let resp = ui.add(te);
+                            let ss_id = Id::new("sticker_search_query_input");
+                            let ss_focused = ui.memory(|m| m.has_focus(ss_id));
+                            let mut resp_opt: Option<egui::Response> = None;
+                            styled_input_frame(pal, ss_focused).show(ui, |ui| {
+                                let te = egui::TextEdit::singleline(&mut self.sticker_search_query)
+                                    .id(ss_id)
+                                    .frame(false)
+                                    .hint_text("Gõ để tự động tìm nhãn dán (xin chào, cảm ơn, khóc, nhớ, cố lên, mệt quá…)");
+                                resp_opt = Some(ui.add_sized([search_w, 22.0], te));
+                            });
+                            let resp = resp_opt.expect("styled_input_frame renders closure once");
                             if resp.changed() {
                                 self.last_sticker_search_edit_at = std::time::Instant::now();
                             }
                             let enter = (resp.lost_focus() || resp.has_focus())
                                 && ui.input(|i| i.key_pressed(Key::Enter));
-                            if (ui
-                                .button(format!("{} Tìm", lucide::SEARCH))
-                                .on_hover_cursor(CursorIcon::PointingHand)
-                                .clicked()
+                            if (btn_primary(ui, format!("{} Tìm", lucide::SEARCH), pal).clicked()
                                 || enter)
                                 && !self.sticker_search_query.trim().is_empty()
                             {
@@ -1688,14 +1700,20 @@ impl ZaloGuiApp {
                                 ui.label("Đang tìm nhãn dán phù hợp…");
                             });
                         } else if items.is_empty() {
+                            let empty_msg = if self.last_sticker_search_dispatched.is_empty() {
+                                "Chọn một từ khóa gợi ý bên trên hoặc nhập từ khóa để tìm nhãn dán Zalo.".to_string()
+                            } else {
+                                format!(
+                                    "Không tìm thấy nhãn dán nào cho \"{}\". Hãy thử từ khoá khác.",
+                                    self.last_sticker_search_dispatched
+                                )
+                            };
                             ui.vertical_centered(|ui| {
                                 ui.add_space(28.0);
                                 ui.label(
-                                    RichText::new(
-                                        "Chọn một từ khóa gợi ý bên trên hoặc nhập từ khóa để tìm nhãn dán Zalo.",
-                                    )
-                                    .size(12.5)
-                                    .color(pal.text_muted),
+                                    RichText::new(empty_msg)
+                                        .size(FONT_SM)
+                                        .color(pal.text_muted),
                                 );
                             });
                         } else {
@@ -1743,10 +1761,12 @@ impl ZaloGuiApp {
                                         .color(pal.text_muted),
                                 );
                                 ui.add_space(8.0);
-                                if ui
-                                    .button(format!("{} Thử tải lại", lucide::REFRESH))
-                                    .on_hover_cursor(CursorIcon::PointingHand)
-                                    .clicked()
+                                if btn_secondary(
+                                    ui,
+                                    format!("{} Thử tải lại", lucide::REFRESH),
+                                    pal,
+                                )
+                                .clicked()
                                 {
                                     self.failed_sticker_packs.remove(&cid);
                                     if self.loading_sticker_packs.insert(cid) {
@@ -1788,17 +1808,25 @@ impl ZaloGuiApp {
                         let (cell_rect, cell_resp) =
                             ui.allocate_exact_size(Vec2::new(68.0, 68.0), Sense::click());
                         if cell_resp.hovered() {
-                            ui.painter()
-                                .rect_filled(cell_rect, Rounding::same(8.0), pal.bg_hover);
+                            ui.painter().rect_filled(
+                                cell_rect,
+                                Rounding::same(RADIUS_MD),
+                                pal.bg_hover,
+                            );
                             ui.painter().rect_stroke(
                                 cell_rect,
-                                Rounding::same(8.0),
+                                Rounding::same(RADIUS_MD),
                                 Stroke::new(1.0_f32, pal.primary),
                             );
                         }
 
                         if let Some(tex) = self.sticker_textures.get(&key) {
-                            let img_rect = cell_rect.shrink(4.0);
+                            let [tw, th] = tex.size();
+                            let tw_f = tw.max(1) as f32;
+                            let th_f = th.max(1) as f32;
+                            let scale = (60.0 / tw_f).min(60.0 / th_f);
+                            let draw_size = Vec2::new(tw_f * scale, th_f * scale);
+                            let img_rect = Rect::from_center_size(cell_rect.center(), draw_size);
                             ui.painter().image(
                                 tex.id(),
                                 img_rect,
@@ -1810,7 +1838,7 @@ impl ZaloGuiApp {
                                 cell_rect.center(),
                                 egui::Align2::CENTER_CENTER,
                                 truncate_chars(&item.label, 10),
-                                FontId::proportional(10.5),
+                                FontId::proportional(FONT_XS),
                                 pal.text_secondary,
                             );
                         }
@@ -1977,7 +2005,7 @@ impl ZaloGuiApp {
         is_group: bool,
         pal: &ThemePalette,
     ) {
-        if ctx.input(|i| i.key_pressed(Key::Escape)) {
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
             self.dismissed_sticker_suggest_for = self.input_message.trim().to_string();
             self.composer_sticker_selected = None;
             self.composer_focus_pending = true;
@@ -2001,24 +2029,12 @@ impl ZaloGuiApp {
             .order(egui::Order::Foreground)
             .fixed_pos(pos)
             .show(ctx, |ui| {
-                egui::Frame::none()
-                    .fill(if pal.is_dark {
-                        Color32::from_rgba_unmultiplied(33, 37, 43, 248)
-                    } else {
-                        Color32::from_rgba_unmultiplied(255, 255, 255, 250)
-                    })
-                    .stroke(Stroke::new(1.0_f32, pal.border))
+                floating_popup_frame(pal)
                     .rounding(Rounding {
-                        nw: 12.0,
-                        ne: 12.0,
+                        nw: RADIUS_LG,
+                        ne: RADIUS_LG,
                         sw: 0.0,
                         se: 0.0,
-                    })
-                    .shadow(egui::epaint::Shadow {
-                        offset: Vec2::new(0.0, -4.0),
-                        blur: 14.0,
-                        spread: 0.0,
-                        color: Color32::from_black_alpha(if pal.is_dark { 95 } else { 28 }),
                     })
                     .inner_margin(Margin::symmetric(14.0, 7.0))
                     .show(ui, |ui| {

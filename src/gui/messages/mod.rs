@@ -8,11 +8,15 @@ use eframe::egui::{
 
 use super::stickers::AMI_FAT_CAT_CATE_ID;
 use super::theme::{
-    avatar_color_for, draw_icon_image, draw_icon_phone, draw_icon_play, draw_icon_video,
-    draw_lucide_icon, emoji_to_tex_key, lucide, paint_user_avatar, ThemePalette, REACTION_LIST,
+    avatar_color_for, btn_primary, btn_secondary, context_menu_item_ex, draw_icon_image,
+    draw_icon_phone, draw_icon_play, draw_icon_video, draw_lucide_icon, embedded_card_frame,
+    emoji_to_tex_key, floating_popup_frame, lucide, paint_user_avatar, semibold_family_for,
+    semibold_text, MenuItemOpts, MenuItemTone, ThemePalette, BTN_HEIGHT_MD, FONT_BODY, FONT_MD,
+    FONT_SM, FONT_XS, RADIUS_LG, RADIUS_MD, RADIUS_PILL, RADIUS_SM, REACTION_LIST, SPACE_SM,
+    SPACE_XS,
 };
 use super::worker::{WorkerCmd, WORKER_TX};
-use super::{context_menu_item, style_context_menu, truncate_chars};
+use super::{context_menu_divider, context_menu_item, style_context_menu, truncate_chars};
 use crate::chat::ChatMessage;
 
 mod bubble;
@@ -20,12 +24,14 @@ mod cards;
 mod markdown;
 
 pub use bubble::BubbleAction;
-pub use cards::{compute_video_thumb_size, cover_uv_for, image_file_preview_size, media_source_size, photo_display_size, render_doc_card, AttachmentKind};
-pub use markdown::{parse_inline_md_runs, parse_inline_md_runs_for_message, InlineMdRun};
 pub(in crate::gui) use bubble::*;
 pub(in crate::gui) use cards::*;
+pub use cards::{
+    compute_video_thumb_size, cover_uv_for, image_file_preview_size, media_source_size,
+    photo_display_size, render_doc_card, AttachmentKind,
+};
 pub(in crate::gui) use markdown::*;
-
+pub use markdown::{parse_inline_md_runs, parse_inline_md_runs_for_message, InlineMdRun};
 
 // Chat Bubble & Sticker Widget Rendering
 
@@ -81,7 +87,13 @@ pub(in crate::gui) fn render_sticker_widget(
     let key = format!("stk_{cid}_{sid}");
     let url = crate::endpoints::sticker_thumb_url(cid, sid);
 
-    crate::gui::queue_sticker_fetch(sticker_textures, loading_stickers, failed_stickers, key.clone(), url);
+    crate::gui::queue_sticker_fetch(
+        sticker_textures,
+        loading_stickers,
+        failed_stickers,
+        key.clone(),
+        url,
+    );
 
     if let Some(tex) = sticker_textures.get(&key) {
         crate::gui::mark_texture_used(&key);
@@ -109,12 +121,11 @@ pub(in crate::gui) fn extract_call_card_view(msg: &ChatMessage) -> Option<CallCa
     let raw = strip_recall_prefix(msg.text.trim());
     let is_call_id = msg.id.starts_with("call_");
     let colon_secs = crate::history_sync::parse_colon_duration_secs(raw);
-    let is_legacy_call_bubble = msg.link_title.as_deref() == Some("sendBubbleMessage")
-        || (msg
-            .link_desc
-            .as_deref()
-            .is_some_and(|d| matches!(d.trim(), "Cuộc gọi" | "Cuộc gọi thoại" | "Cuộc gọi video"))
-            && (raw.is_empty() || colon_secs.is_some()));
+    let is_legacy_call_bubble =
+        msg.link_title.as_deref() == Some("sendBubbleMessage")
+            || (msg.link_desc.as_deref().is_some_and(|d| {
+                matches!(d.trim(), "Cuộc gọi" | "Cuộc gọi thoại" | "Cuộc gọi video")
+            }) && (raw.is_empty() || colon_secs.is_some()));
     let is_call_text = raw == "Cuộc gọi"
         || raw == "Cuộc gọi thoại"
         || raw == "Cuộc gọi video"
@@ -131,11 +142,7 @@ pub(in crate::gui) fn extract_call_card_view(msg: &ChatMessage) -> Option<CallCa
     }
 
     let lower = raw.to_lowercase();
-    let desc_lower = msg
-        .link_desc
-        .as_deref()
-        .unwrap_or_default()
-        .to_lowercase();
+    let desc_lower = msg.link_desc.as_deref().unwrap_or_default().to_lowercase();
     let is_video = lower.contains("video") || desc_lower.contains("video") || raw.starts_with("📹");
     let is_incoming = lower.contains("gọi đến")
         || lower.contains("gọi thoại đến")
@@ -183,9 +190,7 @@ pub(in crate::gui) fn extract_call_card_view(msg: &ChatMessage) -> Option<CallCa
     };
     let is_cancelled_by_caller = !is_incoming
         && is_missed_or_failed
-        && (raw == "Bạn đã hủy"
-            || raw.is_empty()
-            || raw_reason.as_deref() == Some("Bạn đã hủy"));
+        && (raw == "Bạn đã hủy" || raw.is_empty() || raw_reason.as_deref() == Some("Bạn đã hủy"));
     let is_missed_incoming = is_incoming
         && is_missed_or_failed
         && (raw == "Bạn bị nhỡ"
@@ -219,7 +224,11 @@ pub(in crate::gui) fn extract_call_card_view(msg: &ChatMessage) -> Option<CallCa
         "Cuộc gọi thoại đi".to_string()
     };
 
-    let arrow = if is_incoming { "↙" } else { "↗" };
+    let arrow = if is_incoming {
+        lucide::ARROW_DOWN_LEFT
+    } else {
+        lucide::ARROW_UP_RIGHT
+    };
     let status_badge = if is_cancelled_by_caller || is_missed_incoming {
         format!("{arrow} {call_kind_label}")
     } else {
@@ -285,10 +294,10 @@ pub(in crate::gui) fn render_call_card_widget(
     card_width: f32,
 ) -> Option<BubbleAction> {
     let mut action = None;
-    let accent = if card.is_missed_or_failed {
-        Color32::from_rgb(239, 68, 68)
+    let (accent, accent_text) = if card.is_missed_or_failed {
+        (pal.danger, pal.danger_text)
     } else {
-        Color32::from_rgb(34, 197, 94)
+        (pal.accent_online, pal.accent_online)
     };
 
     ui.set_width(card_width);
@@ -297,56 +306,45 @@ pub(in crate::gui) fn render_call_card_widget(
         ui.set_width(card_width);
         ui.horizontal(|ui| {
             let (icon_rect, _) = ui.allocate_exact_size(Vec2::new(40.0, 40.0), Sense::hover());
-            ui.painter().circle_filled(
-                icon_rect.center(),
-                20.0,
-                accent.linear_multiply(if pal.is_dark { 0.18 } else { 0.14 }),
-            );
+            ui.painter()
+                .circle_filled(icon_rect.center(), 20.0, pal.soft_tint(accent));
             ui.painter().circle_stroke(
                 icon_rect.center(),
                 20.0,
-                Stroke::new(1.2_f32, accent.linear_multiply(0.55)),
+                Stroke::new(1.2_f32, pal.soft_stroke(accent)),
             );
             if card.is_video {
-                draw_icon_video(ui.painter(), icon_rect.center(), 18.0, accent);
+                draw_icon_video(ui.painter(), icon_rect.center(), 18.0, accent_text);
             } else {
-                draw_icon_phone(ui.painter(), icon_rect.center(), 18.0, accent);
+                draw_icon_phone(ui.painter(), icon_rect.center(), 18.0, accent_text);
             }
 
             ui.add_space(6.0);
             ui.vertical(|ui| {
                 ui.set_width(text_col_w);
                 ui.add(
-                    egui::Label::new(
-                        RichText::new(&card.title)
-                            .size(13.8)
-                            .color(pal.text_primary)
-                            .strong(),
-                    )
-                    .wrap(),
+                    egui::Label::new(semibold_text(&card.title, FONT_BODY, pal.text_primary))
+                        .wrap(),
                 );
                 ui.add_space(2.0);
                 ui.add(
-                    egui::Label::new(
-                        RichText::new(&card.status_badge)
-                            .size(11.8)
-                            .color(accent)
-                            .strong(),
-                    )
-                    .wrap(),
+                    egui::Label::new(semibold_text(&card.status_badge, FONT_SM, accent_text))
+                        .wrap(),
                 );
                 if let Some(reason) = &card.reason {
                     ui.add_space(3.0);
                     ui.add(
                         egui::Label::new(
-                            RichText::new(reason).size(11.2).color(pal.text_secondary),
+                            RichText::new(reason)
+                                .size(FONT_XS)
+                                .color(pal.text_secondary),
                         )
                         .wrap(),
                     );
                 }
             });
         });
-        ui.add_space(8.0);
+        ui.add_space(SPACE_SM);
         let (sep_rect, _) = ui.allocate_exact_size(Vec2::new(card_width, 1.0), Sense::hover());
         ui.painter().line_segment(
             [sep_rect.left_center(), sep_rect.right_center()],
@@ -357,18 +355,13 @@ pub(in crate::gui) fn render_call_card_widget(
         let btn_label = if card.is_video {
             format!("{}  Gọi video lại", lucide::VIDEO)
         } else {
-            format!("{}  Gọi lại", lucide::PHONE)
+            format!("{}  Gọi lại", lucide::PHONE_CALL)
         };
-        let call_btn = egui::Button::new(
-            RichText::new(btn_label)
-                .size(12.5)
-                .color(Color32::WHITE)
-                .strong(),
-        )
-        .fill(pal.primary)
-        .stroke(Stroke::new(1.0_f32, pal.primary_hover))
-        .rounding(Rounding::same(7.0))
-        .min_size(Vec2::new(card_width, 30.0));
+        let call_btn = egui::Button::new(semibold_text(btn_label, FONT_MD, pal.primary_fg))
+            .fill(pal.primary)
+            .stroke(Stroke::NONE)
+            .rounding(Rounding::same(RADIUS_MD))
+            .min_size(Vec2::new(card_width, BTN_HEIGHT_MD));
 
         if ui
             .add(call_btn)
@@ -446,9 +439,10 @@ impl ClipboardPasteGate {
         if !(egui_paste || edge_triggered) {
             return false;
         }
-        if self.last_trigger_secs.is_some_and(|prev| {
-            now_secs >= prev && (now_secs - prev) < CLIPBOARD_PASTE_DEDUP_SECS
-        }) {
+        if self
+            .last_trigger_secs
+            .is_some_and(|prev| now_secs >= prev && (now_secs - prev) < CLIPBOARD_PASTE_DEDUP_SECS)
+        {
             return false;
         }
         self.last_trigger_secs = Some(now_secs);
@@ -565,7 +559,9 @@ pub(in crate::gui) fn extract_clean_domain(url: &str) -> String {
         .to_string()
 }
 
-pub(in crate::gui) fn extract_message_link_view(msg: &ChatMessage) -> Option<(String, String, String)> {
+pub(in crate::gui) fn extract_message_link_view(
+    msg: &ChatMessage,
+) -> Option<(String, String, String)> {
     if let Some(url) = msg.link_url.as_deref().filter(|u| !u.is_empty()) {
         if crate::chat::is_zalo_photo_cdn_url(url) {
             return None;
@@ -646,7 +642,10 @@ pub(in crate::gui) fn normalize_ts_ms(ts: i64) -> i64 {
 }
 
 /// Return `true` when a date/time separator pill should be inserted before `curr`.
-pub(in crate::gui) fn should_show_time_divider(prev: Option<&ChatMessage>, curr: &ChatMessage) -> bool {
+pub(in crate::gui) fn should_show_time_divider(
+    prev: Option<&ChatMessage>,
+    curr: &ChatMessage,
+) -> bool {
     let Some(prev) = prev else {
         return true;
     };
@@ -695,7 +694,11 @@ pub(in crate::gui) fn format_time_divider_label(msg: &ChatMessage) -> String {
 }
 
 /// Render a centered Zalo-style compact date pill (no side hairlines).
-pub(in crate::gui) fn render_date_divider(ui: &mut egui::Ui, msg: &ChatMessage, pal: &ThemePalette) {
+pub(in crate::gui) fn render_date_divider(
+    ui: &mut egui::Ui,
+    msg: &ChatMessage,
+    pal: &ThemePalette,
+) {
     let label = format_time_divider_label(msg);
     let avail_w = ui.available_width();
     ui.horizontal(|ui| {
@@ -713,26 +716,12 @@ pub(in crate::gui) fn render_date_divider(ui: &mut egui::Ui, msg: &ChatMessage, 
         if left_space > 0.0 {
             ui.add_space(left_space);
         }
-        let pill_bg = if pal.is_dark {
-            Color32::from_rgba_unmultiplied(30, 34, 41, 235)
-        } else {
-            Color32::from_rgba_unmultiplied(219, 228, 240, 215)
-        };
         egui::Frame::none()
-            .fill(pill_bg)
-            .rounding(Rounding::same(10.0))
+            .fill(pal.pill_bg)
+            .rounding(Rounding::same(RADIUS_PILL))
             .inner_margin(Margin::symmetric(13.0, 3.5))
             .show(ui, |ui| {
-                ui.label(
-                    RichText::new(label)
-                        .size(11.4)
-                        .color(if pal.is_dark {
-                            Color32::from_rgb(215, 218, 224)
-                        } else {
-                            pal.text_secondary
-                        })
-                        .strong(),
-                );
+                ui.label(semibold_text(label, FONT_XS, pal.pill_fg));
             });
     });
 }
@@ -755,7 +744,11 @@ pub(in crate::gui) fn is_system_notice_message(msg: &ChatMessage) -> bool {
 }
 
 /// Render a centered system event pill (e.g., friend connected, group event).
-pub(in crate::gui) fn render_system_notice_pill(ui: &mut egui::Ui, msg: &ChatMessage, pal: &ThemePalette) {
+pub(in crate::gui) fn render_system_notice_pill(
+    ui: &mut egui::Ui,
+    msg: &ChatMessage,
+    pal: &ThemePalette,
+) {
     let avail_w = ui.available_width();
     let text = msg.text.trim();
     ui.horizontal(|ui| {
@@ -776,7 +769,7 @@ pub(in crate::gui) fn render_system_notice_pill(ui: &mut egui::Ui, msg: &ChatMes
         egui::Frame::none()
             .fill(pal.bg_elevated)
             .stroke(Stroke::new(1.0_f32, pal.border))
-            .rounding(Rounding::same(12.0))
+            .rounding(Rounding::same(RADIUS_LG))
             .inner_margin(Margin::symmetric(12.0, 4.0))
             .show(ui, |ui| {
                 ui.set_max_width(pill_w);
@@ -791,4 +784,3 @@ pub(in crate::gui) fn render_system_notice_pill(ui: &mut egui::Ui, msg: &ChatMes
             });
     });
 }
-

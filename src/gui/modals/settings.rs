@@ -10,7 +10,7 @@ impl crate::gui::ZaloGuiApp {
             self.app_lock_ui.reset_settings_drafts();
             return;
         }
-        if ctx.input(|i| i.key_pressed(Key::Escape)) {
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
             self.settings_modal_open = false;
             self.app_lock_ui.reset_settings_drafts();
             self.settings.save();
@@ -21,11 +21,11 @@ impl crate::gui::ZaloGuiApp {
         let screen = ctx.screen_rect();
         let win_w = (screen.width() * 0.90)
             .min(screen.width() - 16.0)
-            .clamp(280.0, 780.0);
+            .clamp(260.0, 780.0);
         let win_h = (screen.height() * 0.88)
             .min(screen.height() - 16.0)
-            .clamp(260.0, 600.0);
-        let sidebar_w = if win_w < 560.0 { 148.0 } else { 200.0 };
+            .clamp(240.0, 600.0);
+        let sidebar_w = if win_w < 560.0 { 138.0 } else { 200.0 };
         let content_pad_x = if win_w < 560.0 { 12.0 } else { 24.0 };
         let modal_rect = Rect::from_center_size(screen.center(), Vec2::new(win_w, win_h));
 
@@ -36,15 +36,8 @@ impl crate::gui::ZaloGuiApp {
             .show(ctx, |ui| {
                 let (bg_rect, bg_resp) =
                     ui.allocate_exact_size(screen.size(), Sense::click_and_drag());
-                ui.painter().rect_filled(
-                    bg_rect,
-                    Rounding::ZERO,
-                    if pal.is_dark {
-                        Color32::from_rgba_unmultiplied(6, 9, 16, 178)
-                    } else {
-                        Color32::from_rgba_unmultiplied(15, 23, 42, 132)
-                    },
-                );
+                ui.painter()
+                    .rect_filled(bg_rect, Rounding::ZERO, pal.scrim_bg);
                 if bg_resp.clicked() {
                     if let Some(pos) = bg_resp.interact_pointer_pos() {
                         if !modal_rect.contains(pos) {
@@ -86,37 +79,16 @@ impl crate::gui::ZaloGuiApp {
             .frame(
                 egui::Frame::none()
                     .fill(pal.bg_chat_canvas)
-                    .stroke(Stroke::new(1.2_f32, pal.border))
-                    .rounding(Rounding::same(12.0))
-                    .shadow(egui::epaint::Shadow {
-                        offset: Vec2::new(0.0, 14.0),
-                        blur: 40.0,
-                        spread: 6.0,
-                        color: Color32::from_black_alpha(160),
-                    })
+                    .stroke(Stroke::new(1.0_f32, pal.border))
+                    .rounding(Rounding::same(RADIUS_MODAL))
+                    .shadow(pal.modal_shadow())
                     .inner_margin(Margin::ZERO),
             )
             .show(ctx, |ui| {
-                // Form controls inside Settings: thin neutral outline, a visible slider rail
-                // (inactive.bg_fill) and the filled part of sliders in the accent colour.
                 {
                     let v = ui.visuals_mut();
-                    let r = Rounding::same(7.0);
-                    v.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, pal.border);
                     v.widgets.inactive.bg_fill = pal.bg_input_track;
                     v.widgets.inactive.weak_bg_fill = settings_btn_fill_secondary(pal);
-                    v.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, pal.text_primary);
-                    v.widgets.hovered.bg_fill = pal.bg_hover;
-                    v.widgets.hovered.weak_bg_fill = pal.bg_hover;
-                    v.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, pal.primary);
-                    v.widgets.active.bg_fill = pal.bg_selected;
-                    v.widgets.active.weak_bg_fill = pal.bg_selected;
-                    v.widgets.active.fg_stroke = Stroke::new(1.2_f32, pal.text_primary);
-                    v.slider_trailing_fill = true;
-                    v.widgets.inactive.rounding = r;
-                    v.widgets.hovered.rounding = r;
-                    v.widgets.active.rounding = r;
-                    v.widgets.open.rounding = r;
                 }
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 0.0;
@@ -289,31 +261,20 @@ impl crate::gui::ZaloGuiApp {
                                             .strong(),
                                     );
                                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                        let (cr, c_resp) = ui.allocate_exact_size(
-                                            Vec2::splat(26.0),
-                                            Sense::click(),
-                                        );
-                                        if c_resp.hovered() {
-                                            ui.painter().rect_filled(
-                                                cr,
-                                                Rounding::same(6.0),
-                                                pal.bg_hover,
-                                            );
-                                        }
-                                        draw_lucide_icon(
-                                            ui.painter(),
-                                            cr.center(),
+                                        if icon_button(
+                                            ui,
+                                            pal,
                                             lucide::X,
-                                            14.0,
-                                            if c_resp.hovered() {
-                                                pal.text_primary
-                                            } else {
-                                                pal.text_secondary
+                                            IconBtnOpts {
+                                                size: Vec2::splat(ICON_BTN_SM),
+                                                rounding: RADIUS_SM,
+                                                icon_size: 14.0,
+                                                active: false,
+                                                danger: false,
+                                                tooltip: Some("Đóng (Esc)"),
                                             },
-                                        );
-                                        if c_resp
-                                            .on_hover_cursor(CursorIcon::PointingHand)
-                                            .clicked()
+                                        )
+                                        .clicked()
                                         {
                                             open = false;
                                         }
@@ -324,11 +285,11 @@ impl crate::gui::ZaloGuiApp {
                                 ui.separator();
                                 ui.add_space(8.0);
 
-                                let inner_w = (content_w - 14.0).max(300.0);
-                                let card_w = (inner_w - 28.0).max(220.0);
+                                let inner_w = (content_w - 14.0).max(160.0);
+                                let card_w = (inner_w - 28.0).max(140.0);
                                 egui::ScrollArea::vertical()
                                     .max_width(content_w)
-                                    .max_height((win_h - 86.0).max(240.0))
+                                    .max_height((win_h - 86.0).max(160.0))
                                     .auto_shrink([false, false])
                                     .show(ui, |ui| {
                                         ui.vertical(|ui| {
@@ -471,7 +432,7 @@ impl crate::gui::ZaloGuiApp {
                                                         };
                                                         egui::ComboBox::from_id_salt("setting_mic_device_combo")
                                                             .selected_text(truncate_chars(cur_mic_lbl, 30))
-                                                            .width(230.0)
+                                                            .width((inner_w * 0.55).clamp(110.0, 230.0))
                                                             .show_ui(ui, |ui| {
                                                                 if ui.selectable_label(self.settings.selected_mic_device.is_empty(), "Mặc định hệ thống").clicked() {
                                                                     self.settings.selected_mic_device.clear();
@@ -499,7 +460,7 @@ impl crate::gui::ZaloGuiApp {
                                                         };
                                                         egui::ComboBox::from_id_salt("setting_cam_device_combo")
                                                             .selected_text(truncate_chars(cur_cam_lbl, 30))
-                                                            .width(230.0)
+                                                            .width((inner_w * 0.55).clamp(110.0, 230.0))
                                                             .show_ui(ui, |ui| {
                                                                 if ui.selectable_label(self.settings.selected_camera_device.is_empty(), "Tự động (Camera đầu tiên)").clicked() {
                                                                     self.settings.selected_camera_device.clear();
@@ -697,7 +658,7 @@ impl crate::gui::ZaloGuiApp {
                                             ui.add_space(10.0);
 
                                             let saved = crate::account_manager::list_saved_accounts(&self.user_uin);
-                                            let mut delete_target: Option<String> = None;
+                                            let mut delete_target: Option<(String, String)> = None;
 
                                             for acc in &saved {
                                                 egui::Frame::none()
@@ -727,17 +688,31 @@ impl crate::gui::ZaloGuiApp {
                                                             });
                                                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                                                 if acc.is_current {
-                                                                    ui.label(RichText::new(format!("{} Đang sử dụng", lucide::CHECK)).size(11.5).color(pal.accent_online).strong());
+                                                                    ui.label(semibold_text(
+                                                                        format!("{} Đang sử dụng", lucide::CHECK),
+                                                                        FONT_XS,
+                                                                        pal.accent_online,
+                                                                    ));
                                                                 } else {
-                                                                    let del_btn = egui::Button::new(
-                                                                        RichText::new(lucide::X).size(12.5).color(pal.text_muted),
+                                                                    if icon_button(
+                                                                        ui,
+                                                                        pal,
+                                                                        lucide::TRASH_2,
+                                                                        IconBtnOpts {
+                                                                            size: Vec2::splat(30.0),
+                                                                            rounding: RADIUS_MD,
+                                                                            icon_size: 13.5,
+                                                                            active: false,
+                                                                            danger: true,
+                                                                            tooltip: Some("Xoá tài khoản này khỏi danh sách lưu"),
+                                                                        },
                                                                     )
-                                                                    .fill(settings_btn_fill_secondary(pal))
-                                                                    .stroke(Stroke::new(1.0_f32, pal.border))
-                                                                    .rounding(Rounding::same(7.0))
-                                                                    .min_size(Vec2::new(30.0, 30.0));
-                                                                    if ui.add(del_btn).on_hover_cursor(CursorIcon::PointingHand).on_hover_text("Xoá tài khoản này khỏi danh sách lưu").clicked() {
-                                                                        delete_target = Some(acc.uin.clone());
+                                                                    .clicked()
+                                                                    {
+                                                                        delete_target = Some((
+                                                                            acc.uin.clone(),
+                                                                            acc.display_name.clone(),
+                                                                        ));
                                                                     }
                                                                     if settings_btn_accent(
                                                                         ui,
@@ -755,18 +730,13 @@ impl crate::gui::ZaloGuiApp {
                                                 ui.add_space(6.0);
                                             }
 
-                                            if let Some(target) = delete_target {
-                                                match crate::account_manager::delete_saved_account(&target) {
-                                                    Ok(()) => {
-                                                        self.show_toast("✅ Đã xóa tài khoản đã lưu khỏi thiết bị.");
-                                                    }
-                                                    Err(e) => {
-                                                        self.show_toast(format!(
-                                                            "⚠️ Không thể xóa hết dữ liệu tài khoản: {e}"
-                                                        ));
-                                                    }
-                                                }
-                                                self.refresh_saved_credentials_cache();
+                                            if let Some((uin, name)) = delete_target {
+                                                self.pending_confirm = Some(
+                                                    PendingConfirmAction::DeleteSavedAccount {
+                                                        uin,
+                                                        name,
+                                                    },
+                                                );
                                             }
 
                                             ui.add_space(14.0);
@@ -916,7 +886,7 @@ impl crate::gui::ZaloGuiApp {
                                                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                                         egui::ComboBox::from_id_salt("setting_call_stranger_combo")
                                                             .selected_text(&self.settings.allow_call_from)
-                                                            .width(220.0)
+                                                            .width((inner_w * 0.55).clamp(110.0, 220.0))
                                                             .show_ui(ui, |ui| {
                                                                 ui.selectable_value(&mut self.settings.allow_call_from, "Bạn bè và người lạ từng liên hệ".into(), "Bạn bè và người lạ từng liên hệ");
                                                                 ui.selectable_value(&mut self.settings.allow_call_from, "Tất cả mọi người".into(), "Tất cả mọi người");
@@ -1089,8 +1059,8 @@ impl crate::gui::ZaloGuiApp {
                                                 crate::account_manager::active_uin()
                                             };
 
-                                            let zalo_blue = Color32::from_rgb(37, 115, 255);
-                                            let other_cyan = Color32::from_rgb(18, 184, 236);
+                                            let zalo_blue = pal.link_text;
+                                            let other_cyan = pal.accent_online;
 
                                             // Header: Dữ liệu Zalo + Big Total Size
                                             ui.label(
@@ -1157,11 +1127,7 @@ impl crate::gui::ZaloGuiApp {
                                                 Vec2::new(bar_w, 12.0),
                                                 Sense::hover(),
                                             );
-                                            let track_col = if pal.is_dark {
-                                                Color32::from_rgb(56, 62, 72)
-                                            } else {
-                                                Color32::from_rgb(218, 224, 232)
-                                            };
+                                            let track_col = pal.bg_input_track;
                                             ui.painter().rect_filled(
                                                 bar_rect,
                                                 Rounding::same(4.0),
@@ -1547,35 +1513,20 @@ impl crate::gui::ZaloGuiApp {
                                                         ui.with_layout(
                                                             Layout::right_to_left(Align::Center),
                                                             |ui| {
-                                                                let (tr_r, tr_resp) = ui
-                                                                    .allocate_exact_size(
-                                                                        Vec2::splat(28.0),
-                                                                        Sense::click(),
-                                                                    );
-                                                                if tr_resp.hovered() {
-                                                                    ui.painter().rect_filled(
-                                                                        tr_r,
-                                                                        Rounding::same(6.0),
-                                                                        pal.soft_tint(pal.danger),
-                                                                    );
-                                                                }
-                                                                draw_lucide_icon(
-                                                                    ui.painter(),
-                                                                    tr_r.center(),
+                                                                if icon_button(
+                                                                    ui,
+                                                                    pal,
                                                                     lucide::TRASH_2,
-                                                                    15.5,
-                                                                    if tr_resp.hovered() {
-                                                                        pal.danger_text
-                                                                    } else {
-                                                                        pal.text_secondary
+                                                                    IconBtnOpts {
+                                                                        size: Vec2::splat(ICON_BTN_SM),
+                                                                        rounding: RADIUS_SM,
+                                                                        icon_size: 15.0,
+                                                                        active: false,
+                                                                        danger: true,
+                                                                        tooltip: Some("Dọn dẹp bộ nhớ đệm"),
                                                                     },
-                                                                );
-                                                                if tr_resp
-                                                                    .on_hover_cursor(
-                                                                        CursorIcon::PointingHand,
-                                                                    )
-                                                                    .on_hover_text("Dọn dẹp bộ nhớ đệm")
-                                                                    .clicked()
+                                                                )
+                                                                .clicked()
                                                                 {
                                                                     clear_cache_now = true;
                                                                 }
@@ -1977,16 +1928,17 @@ impl crate::gui::ZaloGuiApp {
                                                 ui.set_min_width(card_w);
                                                 ui.set_max_width(card_w);
                                                 let mut anim_changed = false;
-                                                ui.horizontal_wrapped(|ui| {
-                                                    if ui.checkbox(
-                                                        &mut self.settings.animations_enabled,
-                                                        RichText::new("Bật hiệu ứng chuyển động mượt mà khi tương tác")
-                                                            .color(pal.text_primary)
-                                                            .size(13.0)
-                                                            .strong(),
-                                                    ).changed() {
-                                                        anim_changed = true;
-                                                    }
+                                                ui.horizontal(|ui| {
+                                                    ui.label(semibold_text(
+                                                        "Bật hiệu ứng chuyển động mượt mà khi tương tác",
+                                                        FONT_MD,
+                                                        pal.text_primary,
+                                                    ));
+                                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                                        if render_toggle_switch(ui, &mut self.settings.animations_enabled, pal).changed() {
+                                                            anim_changed = true;
+                                                        }
+                                                    });
                                                 });
                                                 ui.add_space(8.0);
                                                 ui.add_enabled_ui(self.settings.animations_enabled, |ui| {
@@ -2325,9 +2277,13 @@ impl crate::gui::ZaloGuiApp {
                                                 });
                                                 ui.label("Cho phép gửi thông báo trực tiếp qua hệ thống macOS.");
                                                 let ready = authorization.pending.is_none();
-                                                ui.horizontal(|ui| {
-                                                    let refresh = ui.add_enabled(ready, egui::Button::new("Đọc lại quyền")).clicked();
-                                                    let request = ui.add_enabled(ready, egui::Button::new("Yêu cầu quyền macOS")).clicked();
+                                                ui.horizontal_wrapped(|ui| {
+                                                    let mut refresh = false;
+                                                    let mut request = false;
+                                                    ui.add_enabled_ui(ready, |ui| {
+                                                        refresh = btn_secondary(ui, "Đọc lại quyền", pal).clicked();
+                                                        request = btn_secondary(ui, "Yêu cầu quyền macOS", pal).clicked();
+                                                    });
                                                     if refresh || request {
                                                         if let Some(request_id) = self.notification_authorization.begin() {
                                                             let command = if request {
@@ -2354,12 +2310,12 @@ impl crate::gui::ZaloGuiApp {
                                                 .rounding(Rounding::same(8.0))
                                                 .inner_margin(Margin::symmetric(14.0, 12.0))
                                                 .show(ui, |ui| {
-                                                    let card_avail_w = (inner_w - 28.0).max(280.0);
+                                                    let card_avail_w = (inner_w - 28.0).max(140.0);
                                                     ui.set_min_width(card_avail_w);
                                                     ui.set_max_width(card_avail_w);
                                                     ui.horizontal(|ui| {
-                                                        let col_w = ((card_avail_w - 36.0) * 0.5).clamp(110.0, 152.0);
-                                                        let gap = 24.0_f32;
+                                                        let col_w = ((card_avail_w - 36.0) * 0.5).clamp(80.0, 152.0);
+                                                        let gap = if card_avail_w < 260.0 { 12.0_f32 } else { 24.0_f32 };
                                                         let total_w = col_w * 2.0 + gap;
                                                         let left_pad =
                                                             ((card_avail_w - total_w) * 0.5).max(0.0);
@@ -2378,9 +2334,10 @@ impl crate::gui::ZaloGuiApp {
                                                                 Vec2::new(col_w, 122.0),
                                                                 Layout::top_down(Align::Center),
                                                                 |ui| {
+                                                                    let preview_w = col_w.min(148.0);
                                                                     let (lap_r, l_resp) =
                                                                         ui.allocate_exact_size(
-                                                                            Vec2::new(148.0, 92.0),
+                                                                            Vec2::new(preview_w, 92.0),
                                                                             Sense::click(),
                                                                         );
                                                                     let stroke_c = if selected {
@@ -2588,25 +2545,20 @@ impl crate::gui::ZaloGuiApp {
                                                         {
                                                             qr_changed = true;
                                                         }
-                                                        if ui
-                                                            .add(
-                                                                egui::Button::new(
-                                                                    RichText::new("×")
-                                                                        .color(pal.danger_text)
-                                                                        .size(14.0)
-                                                                        .strong(),
-                                                                )
-                                                                .fill(pal.soft_tint(pal.danger))
-                                                                .stroke(Stroke::new(
-                                                                    1.0_f32,
-                                                                    pal.soft_stroke(pal.danger),
-                                                                ))
-                                                                .rounding(Rounding::same(7.0))
-                                                                .min_size(Vec2::new(del_w, 30.0)),
-                                                            )
-                                                            .on_hover_cursor(CursorIcon::PointingHand)
-                                                            .on_hover_text("Xóa mẫu này")
-                                                            .clicked()
+                                                        if icon_button(
+                                                            ui,
+                                                            pal,
+                                                            lucide::TRASH_2,
+                                                            IconBtnOpts {
+                                                                size: Vec2::new(del_w, 30.0),
+                                                                rounding: RADIUS_MD,
+                                                                icon_size: 13.5,
+                                                                active: false,
+                                                                danger: true,
+                                                                tooltip: Some("Xoá mẫu này"),
+                                                            },
+                                                        )
+                                                        .clicked()
                                                         {
                                                             remove_idx = Some(idx);
                                                         }
@@ -2637,16 +2589,15 @@ impl crate::gui::ZaloGuiApp {
                                                         );
                                                         let enter = resp.lost_focus()
                                                             && ui.input(|i| i.key_pressed(Key::Enter));
-                                                        let add_btn = egui::Button::new(
-                                                            RichText::new("+ Thêm")
-                                                                .size(12.5)
-                                                                .color(pal.primary_fg)
-                                                                .strong(),
-                                                        )
+                                                        let add_btn = egui::Button::new(semibold_text(
+                                                            format!("{} Thêm", lucide::PLUS),
+                                                            FONT_SM,
+                                                            pal.primary_fg,
+                                                        ))
                                                         .fill(pal.primary)
                                                         .stroke(Stroke::NONE)
-                                                        .rounding(Rounding::same(7.0))
-                                                        .min_size(Vec2::new(add_w, 30.0));
+                                                        .rounding(Rounding::same(RADIUS_MD))
+                                                        .min_size(Vec2::new(add_w, BTN_HEIGHT_MD));
                                                         if (ui
                                                             .add(add_btn)
                                                             .on_hover_cursor(CursorIcon::PointingHand)
@@ -2683,12 +2634,11 @@ impl crate::gui::ZaloGuiApp {
                                                 ui.set_max_width(card_w);
                                                 if self.settings.has_hidden_chat_pin() {
                                                     let hidden_cnt = self.settings.hidden_threads.len();
-                                                    ui.label(
-                                                        RichText::new("🔒 Đang bật · Đã thiết lập mã PIN 4 số")
-                                                            .color(pal.accent_online)
-                                                            .size(13.0)
-                                                            .strong(),
-                                                    );
+                                                    ui.label(semibold_text(
+                                                        format!("{} Đang bật · Đã thiết lập mã PIN 4 số", lucide::LOCK),
+                                                        FONT_MD,
+                                                        pal.accent_online,
+                                                    ));
                                                     ui.add_space(2.0);
                                                     ui.label(
                                                         RichText::new(format!(
@@ -2768,18 +2718,15 @@ impl crate::gui::ZaloGuiApp {
                                                 ui.set_min_width(card_w);
                                                 ui.set_max_width(card_w);
                                                 for (val, lbl) in [("image", "Dạng hình ảnh"), ("text", "Dạng văn bản"), ("ask", "Luôn hỏi")] {
-                                                    ui.horizontal(|ui| {
-                                                        ui.label(RichText::new(lbl).color(pal.text_primary).size(13.0));
-                                                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                                            ui.radio_value(&mut self.settings.excel_paste_mode, val.into(), "");
-                                                        });
-                                                    });
+                                                    if ui.radio_value(&mut self.settings.excel_paste_mode, val.into(), RichText::new(lbl).color(pal.text_primary).size(FONT_MD)).changed() {
+                                                        self.settings.save();
+                                                    }
                                                     ui.add_space(4.0);
                                                 }
                                             });
                                             ui.add_space(14.0);
 
-                                            ui.label(RichText::new("Phím tắt gửi tin nhắn").color(pal.text_primary).size(13.5).strong());
+                                            ui.label(semibold_text("Phím tắt gửi tin nhắn", FONT_BODY, pal.text_primary));
                                             ui.add_space(6.0);
                                             settings_card_frame(pal).show(ui, |ui| {
                                                 ui.set_min_width(card_w);
@@ -2788,12 +2735,9 @@ impl crate::gui::ZaloGuiApp {
                                                     ("enter", "Enter để gửi (Shift + Enter để xuống dòng)"),
                                                     ("cmd_enter", "Ctrl + Enter để gửi (Enter để xuống dòng)"),
                                                 ] {
-                                                    ui.horizontal(|ui| {
-                                                        ui.label(RichText::new(lbl).color(pal.text_primary).size(13.0));
-                                                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                                            ui.radio_value(&mut self.settings.send_message_key, val.into(), "");
-                                                        });
-                                                    });
+                                                    if ui.radio_value(&mut self.settings.send_message_key, val.into(), RichText::new(lbl).color(pal.text_primary).size(FONT_MD)).changed() {
+                                                        self.settings.save();
+                                                    }
                                                     ui.add_space(4.0);
                                                 }
                                             });
@@ -2880,7 +2824,7 @@ impl crate::gui::ZaloGuiApp {
                                                 ui.set_max_width(card_w);
                                                 ui.horizontal(|ui| {
                                                     let (b_rect, _) = ui.allocate_exact_size(Vec2::splat(32.0), Sense::hover());
-                                                    ui.painter().circle_filled(b_rect.center(), 15.0, Color32::from_rgb(224, 108, 117));
+                                                    ui.painter().circle_filled(b_rect.center(), 15.0, pal.danger);
                                                     draw_lucide_icon(ui.painter(), b_rect.center(), lucide::USER, 15.0, Color32::WHITE);
                                                     ui.vertical(|ui| {
                                                         ui.set_max_width(util_label_w);
@@ -2894,8 +2838,8 @@ impl crate::gui::ZaloGuiApp {
                                                 ui.add_space(10.0);
                                                 ui.horizontal(|ui| {
                                                     let (b_rect, _) = ui.allocate_exact_size(Vec2::splat(32.0), Sense::hover());
-                                                    ui.painter().circle_filled(b_rect.center(), 15.0, Color32::from_rgb(82, 139, 255));
-                                                    ui.painter().text(b_rect.center(), egui::Align2::CENTER_CENTER, "GIF", FontId::proportional(10.5), Color32::WHITE);
+                                                    ui.painter().circle_filled(b_rect.center(), 15.0, pal.primary);
+                                                    ui.painter().text(b_rect.center(), egui::Align2::CENTER_CENTER, "GIF", FontId::proportional(10.5), pal.primary_fg);
                                                     ui.vertical(|ui| {
                                                         ui.set_max_width(util_label_w);
                                                         ui.label(RichText::new("Tìm kiếm GIF").color(pal.text_primary).size(13.2).strong());
@@ -2908,7 +2852,7 @@ impl crate::gui::ZaloGuiApp {
                                                 ui.add_space(10.0);
                                                 ui.horizontal(|ui| {
                                                     let (b_rect, _) = ui.allocate_exact_size(Vec2::splat(32.0), Sense::hover());
-                                                    ui.painter().circle_filled(b_rect.center(), 15.0, Color32::from_rgb(152, 88, 178));
+                                                    ui.painter().circle_filled(b_rect.center(), 15.0, pal.stranger_fg());
                                                     draw_lucide_icon(ui.painter(), b_rect.center(), lucide::SMILE, 15.5, Color32::WHITE);
                                                     ui.vertical(|ui| {
                                                         ui.set_max_width(util_label_w);
@@ -3161,14 +3105,11 @@ impl crate::gui::ZaloGuiApp {
                                                                             };
                                                                             let upd_btn =
                                                                                 egui::Button::new(
-                                                                                    RichText::new(
+                                                                                    semibold_text(
                                                                                         upd_lbl,
-                                                                                    )
-                                                                                    .size(12.5)
-                                                                                    .color(
-                                                                                        pal.primary_fg,
-                                                                                    )
-                                                                                    .strong(),
+                                                                                        FONT_SM,
+                                                                                        pal.accent_online_fg,
+                                                                                    ),
                                                                                 )
                                                                                 .fill(
                                                                                     pal.accent_online,
@@ -3176,12 +3117,13 @@ impl crate::gui::ZaloGuiApp {
                                                                                 .stroke(Stroke::NONE)
                                                                                 .rounding(
                                                                                     Rounding::same(
-                                                                                        7.0,
+                                                                                        RADIUS_MD,
                                                                                     ),
                                                                                 )
                                                                                 .min_size(
                                                                                     Vec2::new(
-                                                                                        132.0, 30.0,
+                                                                                        132.0,
+                                                                                        BTN_HEIGHT_MD,
                                                                                     ),
                                                                                 );
                                                                             if ui
@@ -3531,10 +3473,7 @@ impl crate::gui::ZaloGuiApp {
             }
         }
         if clear_cache_now {
-            if let Some(tx) = WORKER_TX.get() {
-                let _ = tx.send(WorkerCmd::ClearAllCaches);
-                self.show_toast("⏳ Đang dọn bộ nhớ đệm…");
-            }
+            self.pending_confirm = Some(PendingConfirmAction::ClearAllCache);
         }
         if let Some(dir) = open_storage_dir {
             super::reveal_in_file_manager(&dir.display().to_string());

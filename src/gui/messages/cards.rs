@@ -221,12 +221,12 @@ pub(in crate::gui) fn render_oa_rich_card(
 
     if let Some(badge) = oa_card_badge_label(card) {
         let badge_col = if card.card_type == "miniapp" {
-            pal.primary
+            pal.link_text
         } else {
             meta_col
         };
-        ui.label(RichText::new(badge).size(11.0).color(badge_col).strong());
-        ui.add_space(4.0);
+        ui.label(semibold_text(badge, FONT_XS, badge_col));
+        ui.add_space(SPACE_XS);
         rendered_any_top = true;
     }
 
@@ -539,19 +539,25 @@ pub(in crate::gui) fn render_oa_rich_card(
             }
         });
         if let Some(u) = item_url {
-            let row_click = ui.interact(
-                row_resp.response.rect,
-                Id::new(("oa_item", &msg.id, msg.ts, item_idx)),
-                Sense::hover(),
-            );
+            let row_click = ui
+                .interact(
+                    row_resp.response.rect,
+                    Id::new(("oa_item", &msg.id, msg.ts, item_idx)),
+                    Sense::click(),
+                )
+                .on_hover_cursor(CursorIcon::PointingHand)
+                .on_hover_text(u);
             if row_click.hovered() {
                 ui.painter().rect_filled(
                     row_resp.response.rect.expand(2.0),
-                    Rounding::same(6.0),
-                    pal.primary.linear_multiply(0.06),
+                    Rounding::same(RADIUS_SM),
+                    pal.soft_tint(pal.primary),
                 );
             }
-            let _ = u;
+            if row_click.clicked() {
+                let _ = open_external_url(u);
+            }
+            attach_url_copy_menu(&row_click, u);
         }
         rendered_any_top = true;
     }
@@ -649,19 +655,14 @@ pub(in crate::gui) fn render_oa_action_button(
     } else {
         (pal.bg_elevated, pal.border, pal.text_muted)
     };
-    let mut widget = egui::Button::new(
-        RichText::new(label.as_ref())
-            .size(12.4)
-            .color(txt_col)
-            .strong(),
-    )
-    .fill(fill)
-    .stroke(Stroke::new(1.0_f32, stroke_col))
-    .rounding(Rounding::same(7.0));
+    let mut widget = egui::Button::new(semibold_text(label.as_ref(), FONT_SM, txt_col))
+        .fill(fill)
+        .stroke(Stroke::new(1.0_f32, stroke_col))
+        .rounding(Rounding::same(RADIUS_MD));
     if let Some(w) = full_width {
-        widget = widget.min_size(Vec2::new(w, 28.0));
+        widget = widget.min_size(Vec2::new(w, BTN_HEIGHT_MD));
     } else {
-        widget = widget.min_size(Vec2::new(72.0, 28.0));
+        widget = widget.min_size(Vec2::new(72.0, BTN_HEIGHT_MD));
     }
     let resp = ui.add(widget);
     if let Some(u) = target_url {
@@ -1274,11 +1275,7 @@ pub(in crate::gui) fn render_video_fallback_card(
     text_col: Color32,
     pal: &ThemePalette,
 ) -> Option<BubbleAction> {
-    let link_col = if pal.is_dark {
-        Color32::from_rgb(97, 175, 239)
-    } else {
-        pal.primary
-    };
+    let link_col = pal.link_text;
     let (icon, kind_label) = attachment_kind_label(AttachmentKind::Video);
     ui.label(
         RichText::new(format!("{icon}  {}", truncate_chars(title_str, 48)))
@@ -1331,6 +1328,7 @@ pub(in crate::gui) fn render_voice_card(
                 egui::Button::new("")
                     .min_size(Vec2::new(34.0, 34.0))
                     .rounding(Rounding::same(17.0))
+                    .stroke(Stroke::NONE)
                     .fill(pal.primary),
             )
             .on_hover_cursor(CursorIcon::PointingHand)
@@ -1447,26 +1445,22 @@ pub fn render_doc_card(
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing = Vec2::new(10.0, 0.0);
         let (badge_rect, _) = ui.allocate_exact_size(Vec2::new(40.0, 40.0), Sense::hover());
-        let badge_bg = if pal.is_dark {
-            Color32::from_rgba_unmultiplied(255, 255, 255, 14)
-        } else {
-            pal.bg_elevated
-        };
+        let badge_bg = pal.surface_subtle;
         ui.painter()
-            .rect_filled(badge_rect, Rounding::same(8.0), badge_bg);
+            .rect_filled(badge_rect, Rounding::same(RADIUS_MD), badge_bg);
         ui.painter().rect_stroke(
             badge_rect,
-            Rounding::same(8.0),
+            Rounding::same(RADIUS_MD),
             Stroke::new(1.0_f32, pal.border),
         );
 
         let icon_col = match kind {
-            AttachmentKind::Pdf => Color32::from_rgb(235, 87, 87),
-            AttachmentKind::Word => Color32::from_rgb(45, 120, 240),
-            AttachmentKind::Excel => Color32::from_rgb(39, 174, 96),
-            AttachmentKind::PowerPoint => Color32::from_rgb(242, 153, 74),
-            AttachmentKind::Archive => Color32::from_rgb(242, 201, 76),
-            _ => pal.primary,
+            AttachmentKind::Pdf => pal.file_badge_fg("pdf"),
+            AttachmentKind::Word => pal.file_badge_fg("word"),
+            AttachmentKind::Excel => pal.file_badge_fg("excel"),
+            AttachmentKind::PowerPoint => pal.file_badge_fg("powerpoint"),
+            AttachmentKind::Archive => pal.file_badge_fg("archive"),
+            _ => pal.file_badge_fg("other"),
         };
         draw_lucide_icon(ui.painter(), badge_rect.center(), icon, 20.0, icon_col);
 
@@ -1506,35 +1500,14 @@ pub fn render_doc_card(
         });
     });
 
-    ui.add_space(8.0);
-
-    // 2. Action buttons: harmonious dimensions, matching rounding and styling
-    let secondary_btn_fill = if pal.is_dark {
-        Color32::from_rgba_unmultiplied(255, 255, 255, 14)
-    } else {
-        pal.bg_elevated
-    };
-    let primary_btn_fill = pal.primary;
-    let secondary_btn_stroke = Stroke::new(1.0_f32, pal.border);
+    ui.add_space(SPACE_SM);
 
     ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing = Vec2::new(8.0, 0.0);
-        let open_resp = ui
-            .add(
-                egui::Button::new(
-                    RichText::new("Mở")
-                        .size(12.0)
-                        .color(Color32::WHITE)
-                        .strong(),
-                )
-                .fill(primary_btn_fill)
-                .stroke(Stroke::NONE)
-                .rounding(Rounding::same(6.0))
-                .min_size(Vec2::new(64.0, 28.0)),
-            )
-            .on_hover_cursor(CursorIcon::PointingHand)
-            .on_hover_text("Mở bằng ứng dụng mặc định / trình duyệt");
-        if open_resp.clicked() {
+        ui.spacing_mut().item_spacing = Vec2::new(SPACE_SM, 0.0);
+        if btn_primary(ui, "Mở", pal)
+            .on_hover_text("Mở bằng ứng dụng mặc định / trình duyệt")
+            .clicked()
+        {
             if let Some(url) = msg.link_url.as_deref().filter(|u| !u.is_empty()) {
                 if !url.to_ascii_lowercase().contains("/renewmedia") {
                     let _ = open_external_url(url);
@@ -1546,17 +1519,10 @@ pub fn render_doc_card(
                 }
             }
         }
-        let save_resp = ui
-            .add(
-                egui::Button::new(RichText::new("Lưu về máy").size(12.0).color(text_col))
-                    .fill(secondary_btn_fill)
-                    .stroke(secondary_btn_stroke)
-                    .rounding(Rounding::same(6.0))
-                    .min_size(Vec2::new(96.0, 28.0)),
-            )
-            .on_hover_cursor(CursorIcon::PointingHand)
-            .on_hover_text("Tải và lưu tập tin về máy tính");
-        if save_resp.clicked() {
+        if btn_secondary(ui, "Lưu về máy", pal)
+            .on_hover_text("Tải và lưu tập tin về máy tính")
+            .clicked()
+        {
             if let Some(url) = msg.link_url.as_deref().filter(|u| !u.is_empty()) {
                 action = Some(BubbleAction::DownloadFile {
                     url: url.to_string(),
@@ -1569,30 +1535,19 @@ pub fn render_doc_card(
     if let Some(text) = preview {
         let snippet = crate::doc_preview::snippet_lines(text, 6);
         ui.add_space(2.0);
-        egui::Frame::none()
-            .fill(pal.bg_elevated)
-            .inner_margin(Margin::symmetric(8.0, 6.0))
-            .stroke(Stroke::new(1.0_f32, pal.border))
-            .show(ui, |ui| {
-                ui.label(
-                    RichText::new(snippet)
-                        .size(11.5)
-                        .color(text_col.linear_multiply(0.75)),
-                );
-            });
+        embedded_card_frame(pal).show(ui, |ui| {
+            ui.label(
+                RichText::new(snippet)
+                    .size(FONT_XS)
+                    .color(pal.text_secondary),
+            );
+        });
         ui.add_space(2.0);
         ui.horizontal(|ui| {
-            let full_resp = ui
-                .add(
-                    egui::Button::new(RichText::new("Xem đầy đủ").size(12.5).color(text_col))
-                        .fill(secondary_btn_fill)
-                        .stroke(secondary_btn_stroke)
-                        .rounding(Rounding::same(6.0))
-                        .min_size(Vec2::new(92.0, 26.0)),
-                )
-                .on_hover_cursor(CursorIcon::PointingHand)
-                .on_hover_text("Mở toàn bộ nội dung trong app");
-            if full_resp.clicked() {
+            if btn_secondary(ui, "Xem đầy đủ", pal)
+                .on_hover_text("Mở toàn bộ nội dung trong app")
+                .clicked()
+            {
                 action = Some(BubbleAction::OpenDocViewer {
                     msg_id: msg.id.clone(),
                     file_name: file_name.to_string(),
@@ -1605,7 +1560,7 @@ pub fn render_doc_card(
             ui.spinner();
             ui.label(
                 RichText::new("Đang trích nội dung…")
-                    .size(12.0)
+                    .size(FONT_SM)
                     .color(text_col.linear_multiply(0.7)),
             );
         });
@@ -1613,23 +1568,16 @@ pub fn render_doc_card(
         ui.add_space(2.0);
         ui.label(
             RichText::new(format!("Lỗi: {err}"))
-                .size(12.0)
+                .size(FONT_SM)
                 .color(pal.danger_text),
         );
     } else if previewable_ext(file_name) {
         ui.add_space(2.0);
         ui.horizontal(|ui| {
-            let prev_resp = ui
-                .add(
-                    egui::Button::new(RichText::new("Xem trước").size(12.5).color(text_col))
-                        .fill(secondary_btn_fill)
-                        .stroke(secondary_btn_stroke)
-                        .rounding(Rounding::same(6.0))
-                        .min_size(Vec2::new(92.0, 26.0)),
-                )
-                .on_hover_cursor(CursorIcon::PointingHand)
-                .on_hover_text("Đọc nội dung ngay trong app");
-            if prev_resp.clicked() {
+            if btn_secondary(ui, "Xem trước", pal)
+                .on_hover_text("Đọc nội dung ngay trong app")
+                .clicked()
+            {
                 if let Some(url) = msg.link_url.as_deref().filter(|u| !u.is_empty()) {
                     action = Some(BubbleAction::FetchDocPreview {
                         url: url.to_string(),
@@ -2164,7 +2112,7 @@ pub(in crate::gui) fn vanish_badge_label(remain_ms: Option<i64>) -> Option<Strin
     if ms <= 0 {
         return None;
     }
-    Some(format!("⏳ {}", format_vanish_remaining(ms)))
+    Some(format!("{} {}", lucide::CLOCK, format_vanish_remaining(ms)))
 }
 
 /// Format thời gian còn lại ngắn gọn: `59p`, `23g`, `6ng`.

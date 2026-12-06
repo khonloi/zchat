@@ -4,6 +4,48 @@ use super::*;
 // Semantic Design System Tokens (UI/UX Pro Max — Minimalism & Swiss Style)
 // ---------------------------------------------------------------------------
 
+/// Shared UI design-scale constants (Minimalism & Swiss Style).
+#[allow(dead_code)]
+pub(in crate::gui) const RADIUS_XS: f32 = 4.0;
+pub(in crate::gui) const RADIUS_SM: f32 = 6.0;
+pub(in crate::gui) const RADIUS_MD: f32 = 8.0;
+pub(in crate::gui) const RADIUS_LG: f32 = 12.0;
+pub(in crate::gui) const RADIUS_MODAL: f32 = 14.0;
+pub(in crate::gui) const RADIUS_PILL: f32 = 999.0;
+
+pub(in crate::gui) const FONT_XS: f32 = 11.0;
+pub(in crate::gui) const FONT_SM: f32 = 12.0;
+pub(in crate::gui) const FONT_MD: f32 = 13.0;
+pub(in crate::gui) const FONT_BODY: f32 = 14.0;
+pub(in crate::gui) const FONT_H3: f32 = 15.0;
+pub(in crate::gui) const FONT_H2: f32 = 16.0;
+#[allow(dead_code)]
+pub(in crate::gui) const FONT_H1: f32 = 18.0;
+
+pub(in crate::gui) const SPACE_XS: f32 = 4.0;
+pub(in crate::gui) const SPACE_SM: f32 = 8.0;
+pub(in crate::gui) const SPACE_MD: f32 = 12.0;
+pub(in crate::gui) const SPACE_LG: f32 = 16.0;
+pub(in crate::gui) const SPACE_XL: f32 = 20.0;
+
+pub(in crate::gui) const BTN_HEIGHT_SM: f32 = 26.0;
+pub(in crate::gui) const BTN_HEIGHT_MD: f32 = 30.0;
+pub(in crate::gui) const BTN_HEIGHT_LG: f32 = 36.0;
+pub(in crate::gui) const ICON_BTN_SM: f32 = 28.0;
+#[allow(dead_code)]
+pub(in crate::gui) const ICON_BTN_MD: f32 = 34.0;
+pub(in crate::gui) const NAV_BTN_SIZE: f32 = 42.0;
+
+/// Canonical thread category tag colors shared across sidebar, thread rows, and forward modal.
+pub(in crate::gui) const THREAD_LABEL_COLORS: [(&str, Color32); 6] = [
+    ("Khách hàng", Color32::from_rgb(239, 68, 68)),
+    ("Gia đình", Color32::from_rgb(236, 72, 153)),
+    ("Công việc", Color32::from_rgb(245, 158, 11)),
+    ("Bạn bè", Color32::from_rgb(16, 185, 129)),
+    ("Trả lời sau", Color32::from_rgb(168, 85, 247)),
+    ("Đồng nghiệp", Color32::from_rgb(59, 130, 246)),
+];
+
 #[doc(hidden)]
 #[derive(Debug, Clone, Copy)]
 pub struct ThemePalette {
@@ -16,6 +58,7 @@ pub struct ThemePalette {
     pub(super) bg_selected: Color32,
     pub(super) bg_input: Color32,
     pub(super) bg_input_track: Color32,
+    pub(super) surface_subtle: Color32,
     pub(super) border: Color32,
     pub(super) text_primary: Color32,
     pub(super) text_secondary: Color32,
@@ -23,6 +66,7 @@ pub struct ThemePalette {
     pub(super) primary: Color32,
     pub(super) primary_hover: Color32,
     pub(super) accent_online: Color32,
+    pub(super) accent_online_fg: Color32,
     pub(super) danger: Color32,
     pub(super) danger_text: Color32,
     pub(super) warning: Color32,
@@ -31,12 +75,21 @@ pub struct ThemePalette {
     pub(super) link_text: Color32,
     pub(super) primary_fg: Color32,
     pub(super) bubble_out_bg: Color32,
+    pub(super) bubble_out_border: Color32,
     pub(super) bubble_out_text: Color32,
     pub(super) bubble_out_meta: Color32,
     pub(super) bubble_in_bg: Color32,
     pub(super) bubble_in_border: Color32,
     pub(super) bubble_in_text: Color32,
     pub(super) bubble_in_meta: Color32,
+    pub(super) quote_bg_out: Color32,
+    pub(super) quote_bg_in: Color32,
+    pub(super) pill_bg: Color32,
+    pub(super) pill_fg: Color32,
+    pub(super) scrim_bg: Color32,
+    pub(super) media_overlay_bg: Color32,
+    pub(super) media_overlay_fg: Color32,
+    pub(super) media_overlay_muted: Color32,
 }
 
 pub(crate) fn relative_luminance(c: Color32) -> f32 {
@@ -51,13 +104,95 @@ pub(crate) fn relative_luminance(c: Color32) -> f32 {
     0.2126 * srgb_to_linear(c.r()) + 0.7152 * srgb_to_linear(c.g()) + 0.0722 * srgb_to_linear(c.b())
 }
 
-pub(crate) fn contrast_ratio(c1: Color32, c2: Color32) -> f32 {
+#[doc(hidden)]
+pub fn contrast_ratio(c1: Color32, c2: Color32) -> f32 {
     let l1 = relative_luminance(c1);
     let l2 = relative_luminance(c2);
     (l1.max(l2) + 0.05) / (l1.min(l2) + 0.05)
 }
 
 impl ThemePalette {
+    #[doc(hidden)]
+    pub fn text_primary_color(&self) -> Color32 {
+        self.text_primary
+    }
+
+    #[doc(hidden)]
+    pub fn wcag_aa_contrast_pairs(&self) -> [(&'static str, Color32, Color32, f32); 15] {
+        [
+            (
+                "text_primary on bg_app",
+                self.text_primary,
+                self.bg_app,
+                4.5,
+            ),
+            (
+                "text_primary on bg_elevated",
+                self.text_primary,
+                self.bg_elevated,
+                4.5,
+            ),
+            (
+                "text_secondary on bg_app",
+                self.text_secondary,
+                self.bg_app,
+                4.5,
+            ),
+            (
+                "text_secondary on bg_elevated",
+                self.text_secondary,
+                self.bg_elevated,
+                4.5,
+            ),
+            ("link_text on bg_app", self.link_text, self.bg_app, 4.5),
+            (
+                "link_text on bg_elevated",
+                self.link_text,
+                self.bg_elevated,
+                4.5,
+            ),
+            ("danger_text on bg_app", self.danger_text, self.bg_app, 4.5),
+            (
+                "danger_text on bg_elevated",
+                self.danger_text,
+                self.bg_elevated,
+                4.5,
+            ),
+            ("primary_fg on primary", self.primary_fg, self.primary, 4.5),
+            ("pill_fg on pill_bg", self.pill_fg, self.pill_bg, 4.5),
+            (
+                "accent_online on bg_app",
+                self.accent_online,
+                self.bg_app,
+                4.5,
+            ),
+            (
+                "accent_online_fg on accent_online",
+                self.accent_online_fg,
+                self.accent_online,
+                4.5,
+            ),
+            (
+                "bubble_in_text on bubble_in_bg",
+                self.bubble_in_text,
+                self.bubble_in_bg,
+                4.5,
+            ),
+            (
+                "media_overlay_fg on media_overlay_bg",
+                self.media_overlay_fg,
+                self.media_overlay_bg,
+                4.5,
+            ),
+            (
+                "bubble_out_text on bubble_out_bg",
+                self.bubble_out_text,
+                self.bubble_out_bg,
+                4.5,
+            ),
+        ]
+    }
+
     pub(super) fn soft_tint(&self, accent: Color32) -> Color32 {
         accent.gamma_multiply(if self.is_dark { 0.14 } else { 0.08 })
     }
@@ -74,76 +209,145 @@ impl ThemePalette {
         }
     }
 
+    pub(super) fn modal_shadow(&self) -> egui::epaint::Shadow {
+        egui::epaint::Shadow {
+            offset: Vec2::new(0.0, 8.0),
+            blur: 24.0,
+            spread: 0.0,
+            color: Color32::from_black_alpha(if self.is_dark { 160 } else { 48 }),
+        }
+    }
+
+    pub(super) fn popover_shadow(&self) -> egui::epaint::Shadow {
+        egui::epaint::Shadow {
+            offset: Vec2::new(0.0, 6.0),
+            blur: 18.0,
+            spread: 0.0,
+            color: Color32::from_black_alpha(if self.is_dark { 130 } else { 32 }),
+        }
+    }
+
+    /// WCAG AA compliant foreground accent for file-type badges painted on `bg_elevated`.
+    pub(super) fn file_badge_fg(&self, ext_or_kind: &str) -> Color32 {
+        let lower = ext_or_kind.trim().to_ascii_lowercase();
+        if self.is_dark {
+            match lower.as_str() {
+                "pdf" => Color32::from_rgb(248, 113, 113),
+                "doc" | "docx" | "word" => Color32::from_rgb(96, 165, 250),
+                "xls" | "xlsx" | "csv" | "excel" => Color32::from_rgb(74, 222, 128),
+                "ppt" | "pptx" | "powerpoint" => Color32::from_rgb(251, 146, 60),
+                "zip" | "rar" | "7z" | "tar" | "gz" | "archive" => Color32::from_rgb(251, 191, 36),
+                "mp4" | "mov" | "mkv" | "webm" | "avi" | "video" => {
+                    Color32::from_rgb(192, 132, 252)
+                }
+                _ => self.text_secondary,
+            }
+        } else {
+            match lower.as_str() {
+                "pdf" => Color32::from_rgb(195, 24, 24),
+                "doc" | "docx" | "word" => Color32::from_rgb(29, 78, 216),
+                "xls" | "xlsx" | "csv" | "excel" => Color32::from_rgb(4, 120, 87),
+                "ppt" | "pptx" | "powerpoint" => Color32::from_rgb(194, 65, 12),
+                "zip" | "rar" | "7z" | "tar" | "gz" | "archive" => Color32::from_rgb(180, 83, 9),
+                "mp4" | "mov" | "mkv" | "webm" | "avi" | "video" => Color32::from_rgb(109, 40, 217),
+                _ => self.text_secondary,
+            }
+        }
+    }
+
     #[doc(hidden)]
     pub fn dark() -> Self {
         // Atom One Dark + WCAG 2.1 AA compliant contrast tokens (>= 4.5:1)
         Self {
             is_dark: true,
-            bg_app: Color32::from_rgb(34, 38, 43), // #22262B
-            bg_sidebar: Color32::from_rgb(34, 38, 43), // #22262B
-            bg_chat_canvas: Color32::from_rgb(29, 32, 37), // #1D2025
-            bg_elevated: Color32::from_rgb(40, 45, 51), // #282D33
-            bg_hover: Color32::from_rgb(46, 51, 58), // #2E333A
-            bg_selected: Color32::from_rgb(31, 52, 77), // #1F344D
-            bg_input: Color32::from_rgb(26, 29, 34), // #1A1D22 (darker than bg_elevated)
-            bg_input_track: Color32::from_rgb(31, 35, 41), // #1F2329 segmented track
-            border: Color32::from_rgb(55, 61, 69), // #373D45
-            text_primary: Color32::from_rgb(230, 233, 238), // #E6E9EE
-            text_secondary: Color32::from_rgb(170, 178, 190), // #AAB2BE
-            text_muted: Color32::from_rgb(142, 150, 164), // #8E96A4 (4.66-5.48:1)
-            primary: Color32::from_rgb(37, 99, 235), // #2563EB (5.17:1 with white)
-            primary_hover: Color32::from_rgb(96, 165, 250), // #60A5FA (4.99-5.51:1 on dark)
-            accent_online: Color32::from_rgb(74, 222, 128), // #4ADE80 (7.96-9.37:1 on dark)
-            danger: Color32::from_rgb(220, 38, 38), // #DC2626 (4.83:1 with white)
-            danger_text: Color32::from_rgb(248, 113, 113), // #F87171 (5.02-5.91:1 on dark)
-            warning: Color32::from_rgb(251, 191, 36), // #FBBF24 (8.31-9.79:1 on dark)
-            reaction_star: Color32::from_rgb(251, 191, 36), // #FBBF24
-            code_bg: Color32::from_rgb(22, 25, 29), // #16191D
-            link_text: Color32::from_rgb(96, 165, 250), // #60A5FA
+            bg_app: Color32::from_rgb(34, 38, 43),
+            bg_sidebar: Color32::from_rgb(34, 38, 43),
+            bg_chat_canvas: Color32::from_rgb(29, 32, 37),
+            bg_elevated: Color32::from_rgb(40, 45, 51),
+            bg_hover: Color32::from_rgb(46, 51, 58),
+            bg_selected: Color32::from_rgb(31, 52, 77),
+            bg_input: Color32::from_rgb(26, 29, 34),
+            bg_input_track: Color32::from_rgb(31, 35, 41),
+            surface_subtle: Color32::from_rgb(48, 54, 62),
+            border: Color32::from_rgb(55, 61, 69),
+            text_primary: Color32::from_rgb(230, 233, 238),
+            text_secondary: Color32::from_rgb(170, 178, 190),
+            text_muted: Color32::from_rgb(142, 150, 164),
+            primary: Color32::from_rgb(37, 99, 235),
+            primary_hover: Color32::from_rgb(96, 165, 250),
+            accent_online: Color32::from_rgb(74, 222, 128),
+            accent_online_fg: Color32::from_rgb(15, 23, 42),
+            danger: Color32::from_rgb(220, 38, 38),
+            danger_text: Color32::from_rgb(248, 113, 113),
+            warning: Color32::from_rgb(251, 191, 36),
+            reaction_star: Color32::from_rgb(251, 191, 36),
+            code_bg: Color32::from_rgb(22, 25, 29),
+            link_text: Color32::from_rgb(96, 165, 250),
             primary_fg: Color32::WHITE,
-            bubble_out_bg: Color32::from_rgb(31, 52, 77), // #1F344D
-            bubble_out_text: Color32::from_rgb(235, 240, 246), // #EBF0F6
-            bubble_out_meta: Color32::from_rgb(157, 178, 204), // #9DB2CC (5.84:1)
-            bubble_in_bg: Color32::from_rgb(40, 45, 51),  // #282D33
-            bubble_in_border: Color32::from_rgb(55, 61, 69), // #373D45
-            bubble_in_text: Color32::from_rgb(230, 233, 238), // #E6E9EE
-            bubble_in_meta: Color32::from_rgb(150, 159, 174), // #969FAE (5.20:1)
+            bubble_out_bg: Color32::from_rgb(31, 52, 77),
+            bubble_out_border: Color32::from_rgb(42, 68, 99),
+            bubble_out_text: Color32::from_rgb(235, 240, 246),
+            bubble_out_meta: Color32::from_rgb(157, 178, 204),
+            bubble_in_bg: Color32::from_rgb(40, 45, 51),
+            bubble_in_border: Color32::from_rgb(55, 61, 69),
+            bubble_in_text: Color32::from_rgb(230, 233, 238),
+            bubble_in_meta: Color32::from_rgb(150, 159, 174),
+            quote_bg_out: Color32::from_rgb(24, 41, 61),
+            quote_bg_in: Color32::from_rgb(33, 38, 44),
+            pill_bg: Color32::from_rgb(48, 54, 63),
+            pill_fg: Color32::from_rgb(215, 221, 230),
+            scrim_bg: Color32::from_rgba_unmultiplied(6, 9, 16, 172),
+            media_overlay_bg: Color32::from_rgba_unmultiplied(18, 22, 30, 232),
+            media_overlay_fg: Color32::from_rgb(241, 245, 249),
+            media_overlay_muted: Color32::from_rgb(186, 196, 212),
         }
     }
 
-    pub(super) fn light() -> Self {
+    #[doc(hidden)]
+    pub fn light() -> Self {
         // Zalo PC Light + layered surface depth + WCAG 2.1 AA contrast (>= 4.5:1)
         Self {
             is_dark: false,
-            bg_app: Color32::from_rgb(248, 250, 252), // #F8FAFC
-            bg_sidebar: Color32::from_rgb(248, 250, 252), // #F8FAFC
-            bg_chat_canvas: Color32::from_rgb(235, 240, 247), // #EBF0F7
-            bg_elevated: Color32::WHITE,              // #FFFFFF
-            bg_hover: Color32::from_rgb(237, 242, 247), // #EDF2F7
-            bg_selected: Color32::from_rgb(229, 241, 255), // #E5F1FF
-            bg_input: Color32::WHITE,                 // #FFFFFF
-            bg_input_track: Color32::from_rgb(230, 236, 245), // #E6ECF5 segmented track
-            border: Color32::from_rgb(203, 213, 225), // #CBD5E1
-            text_primary: Color32::from_rgb(15, 23, 42), // #0F172A
-            text_secondary: Color32::from_rgb(71, 85, 105), // #475569
-            text_muted: Color32::from_rgb(92, 100, 112), // #5C6470 (5.22-5.98:1)
-            primary: Color32::from_rgb(0, 104, 255),  // #0068FF (4.75:1 with white)
-            primary_hover: Color32::from_rgb(0, 85, 212), // #0055D4 (5.65:1 on #E5F1FF)
-            accent_online: Color32::from_rgb(4, 120, 87), // #047857 (4.79-5.48:1)
-            danger: Color32::from_rgb(195, 24, 24),   // #C31818 (5.30-6.06:1)
-            danger_text: Color32::from_rgb(195, 24, 24), // #C31818
-            warning: Color32::from_rgb(154, 91, 0),   // #9A5B00 (4.74-5.43:1)
-            reaction_star: Color32::from_rgb(154, 91, 0), // #9A5B00
-            code_bg: Color32::from_rgb(241, 245, 249), // #F1F5F9
-            link_text: Color32::from_rgb(0, 85, 212), // #0055D4
+            bg_app: Color32::from_rgb(248, 250, 252),
+            bg_sidebar: Color32::from_rgb(248, 250, 252),
+            bg_chat_canvas: Color32::from_rgb(235, 240, 247),
+            bg_elevated: Color32::WHITE,
+            bg_hover: Color32::from_rgb(237, 242, 247),
+            bg_selected: Color32::from_rgb(229, 241, 255),
+            bg_input: Color32::WHITE,
+            bg_input_track: Color32::from_rgb(230, 236, 245),
+            surface_subtle: Color32::from_rgb(241, 245, 249),
+            border: Color32::from_rgb(203, 213, 225),
+            text_primary: Color32::from_rgb(15, 23, 42),
+            text_secondary: Color32::from_rgb(71, 85, 105),
+            text_muted: Color32::from_rgb(92, 100, 112),
+            primary: Color32::from_rgb(0, 104, 255),
+            primary_hover: Color32::from_rgb(0, 85, 212),
+            accent_online: Color32::from_rgb(4, 120, 87),
+            accent_online_fg: Color32::WHITE,
+            danger: Color32::from_rgb(195, 24, 24),
+            danger_text: Color32::from_rgb(195, 24, 24),
+            warning: Color32::from_rgb(154, 91, 0),
+            reaction_star: Color32::from_rgb(154, 91, 0),
+            code_bg: Color32::from_rgb(241, 245, 249),
+            link_text: Color32::from_rgb(0, 85, 212),
             primary_fg: Color32::WHITE,
-            bubble_out_bg: Color32::from_rgb(229, 239, 255), // #E5EFFF
-            bubble_out_text: Color32::from_rgb(15, 23, 42),  // #0F172A
-            bubble_out_meta: Color32::from_rgb(67, 88, 117), // #435875 (6.27:1)
-            bubble_in_bg: Color32::WHITE,                    // #FFFFFF
-            bubble_in_border: Color32::from_rgb(216, 224, 236), // #D8E0EC
-            bubble_in_text: Color32::from_rgb(15, 23, 42),   // #0F172A
-            bubble_in_meta: Color32::from_rgb(92, 100, 112), // #5C6470 (5.98:1)
+            bubble_out_bg: Color32::from_rgb(229, 239, 255),
+            bubble_out_border: Color32::from_rgb(199, 224, 255),
+            bubble_out_text: Color32::from_rgb(15, 23, 42),
+            bubble_out_meta: Color32::from_rgb(67, 88, 117),
+            bubble_in_bg: Color32::WHITE,
+            bubble_in_border: Color32::from_rgb(216, 224, 236),
+            bubble_in_text: Color32::from_rgb(15, 23, 42),
+            bubble_in_meta: Color32::from_rgb(92, 100, 112),
+            quote_bg_out: Color32::from_rgb(212, 229, 252),
+            quote_bg_in: Color32::from_rgb(239, 244, 251),
+            pill_bg: Color32::from_rgb(226, 234, 245),
+            pill_fg: Color32::from_rgb(51, 65, 85),
+            scrim_bg: Color32::from_rgba_unmultiplied(15, 23, 42, 128),
+            media_overlay_bg: Color32::from_rgba_unmultiplied(18, 22, 30, 232),
+            media_overlay_fg: Color32::from_rgb(241, 245, 249),
+            media_overlay_muted: Color32::from_rgb(186, 196, 212),
         }
     }
 
@@ -175,7 +379,7 @@ impl ThemePalette {
         visuals.selection.bg_fill = self.bg_selected;
         visuals.selection.stroke = Stroke::new(1.5_f32, self.primary);
 
-        let r = Rounding::same(8.0);
+        let r = Rounding::same(RADIUS_MD);
         visuals.widgets.noninteractive.bg_fill = self.bg_app;
         visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, self.border);
         visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, self.text_primary);
@@ -205,17 +409,15 @@ impl ThemePalette {
         visuals.widgets.open.fg_stroke = Stroke::new(1.2_f32, self.text_primary);
         visuals.widgets.open.rounding = r;
 
+        visuals.slider_trailing_fill = true;
         visuals.menu_rounding = Rounding::same(10.0);
         visuals.window_stroke = Stroke::new(1.0_f32, self.border);
-        visuals.popup_shadow = egui::epaint::Shadow {
-            offset: Vec2::new(0.0, 6.0),
-            blur: 18.0,
-            spread: 0.0,
-            color: Color32::from_black_alpha(if self.is_dark { 130 } else { 32 }),
-        };
+        visuals.popup_shadow = self.popover_shadow();
+        visuals.window_shadow = self.modal_shadow();
 
-        style.spacing.item_spacing = Vec2::new(8.0, 6.0);
+        style.spacing.item_spacing = Vec2::new(SPACE_SM, 6.0);
         style.spacing.button_padding = Vec2::new(10.0, 6.0);
+        style.spacing.interact_size.y = BTN_HEIGHT_MD;
         style.spacing.scroll = egui::style::ScrollStyle::solid();
         style.spacing.scroll.bar_width = 6.0;
         style.animation_time = if animations_enabled {
@@ -273,6 +475,7 @@ impl ThemePalette {
             ("bg_selected", &mut self.bg_selected),
             ("bg_input", &mut self.bg_input),
             ("bg_input_track", &mut self.bg_input_track),
+            ("surface_subtle", &mut self.surface_subtle),
             ("border", &mut self.border),
             ("text_primary", &mut self.text_primary),
             ("text_secondary", &mut self.text_secondary),
@@ -280,6 +483,7 @@ impl ThemePalette {
             ("primary", &mut self.primary),
             ("primary_hover", &mut self.primary_hover),
             ("accent_online", &mut self.accent_online),
+            ("accent_online_fg", &mut self.accent_online_fg),
             ("danger", &mut self.danger),
             ("danger_text", &mut self.danger_text),
             ("warning", &mut self.warning),
@@ -287,12 +491,17 @@ impl ThemePalette {
             ("code_bg", &mut self.code_bg),
             ("link_text", &mut self.link_text),
             ("bubble_out_bg", &mut self.bubble_out_bg),
+            ("bubble_out_border", &mut self.bubble_out_border),
             ("bubble_out_text", &mut self.bubble_out_text),
             ("bubble_out_meta", &mut self.bubble_out_meta),
             ("bubble_in_bg", &mut self.bubble_in_bg),
             ("bubble_in_border", &mut self.bubble_in_border),
             ("bubble_in_text", &mut self.bubble_in_text),
             ("bubble_in_meta", &mut self.bubble_in_meta),
+            ("quote_bg_out", &mut self.quote_bg_out),
+            ("quote_bg_in", &mut self.quote_bg_in),
+            ("pill_bg", &mut self.pill_bg),
+            ("pill_fg", &mut self.pill_fg),
         ] {
             if let Some(hex) = sub.get(key).and_then(|v| v.as_str()) {
                 if let Some(c) = parse_hex_color(hex) {
@@ -316,6 +525,7 @@ impl ThemePalette {
                 "bg_selected": format_hex_color(p.bg_selected),
                 "bg_input": format_hex_color(p.bg_input),
                 "bg_input_track": format_hex_color(p.bg_input_track),
+                "surface_subtle": format_hex_color(p.surface_subtle),
                 "border": format_hex_color(p.border),
                 "text_primary": format_hex_color(p.text_primary),
                 "text_secondary": format_hex_color(p.text_secondary),
@@ -323,6 +533,7 @@ impl ThemePalette {
                 "primary": format_hex_color(p.primary),
                 "primary_hover": format_hex_color(p.primary_hover),
                 "accent_online": format_hex_color(p.accent_online),
+                "accent_online_fg": format_hex_color(p.accent_online_fg),
                 "danger": format_hex_color(p.danger),
                 "danger_text": format_hex_color(p.danger_text),
                 "warning": format_hex_color(p.warning),
@@ -330,12 +541,17 @@ impl ThemePalette {
                 "code_bg": format_hex_color(p.code_bg),
                 "link_text": format_hex_color(p.link_text),
                 "bubble_out_bg": format_hex_color(p.bubble_out_bg),
+                "bubble_out_border": format_hex_color(p.bubble_out_border),
                 "bubble_out_text": format_hex_color(p.bubble_out_text),
                 "bubble_out_meta": format_hex_color(p.bubble_out_meta),
                 "bubble_in_bg": format_hex_color(p.bubble_in_bg),
                 "bubble_in_border": format_hex_color(p.bubble_in_border),
                 "bubble_in_text": format_hex_color(p.bubble_in_text),
                 "bubble_in_meta": format_hex_color(p.bubble_in_meta),
+                "quote_bg_out": format_hex_color(p.quote_bg_out),
+                "quote_bg_in": format_hex_color(p.quote_bg_in),
+                "pill_bg": format_hex_color(p.pill_bg),
+                "pill_fg": format_hex_color(p.pill_fg),
             })
         };
         let doc = serde_json::json!({
@@ -392,7 +608,15 @@ impl ThemePalette {
         }
         if let Some(hex) = accent_hex {
             if let Some(c) = parse_hex_color(hex).filter(|c| c.a() > 0) {
+                let effective = blend_over(c, self.bg_app);
                 self.accent_online = c;
+                self.accent_online_fg = if contrast_ratio(Color32::WHITE, effective)
+                    >= contrast_ratio(Color32::from_rgb(15, 23, 42), effective)
+                {
+                    Color32::WHITE
+                } else {
+                    Color32::from_rgb(15, 23, 42)
+                };
             }
         }
         if let Some(hex) = bubble_out_hex {
@@ -833,14 +1057,30 @@ pub(super) fn paint_user_avatar(
         total_members = slots.len();
     }
 
-    let border_col = Color32::from_rgb(26, 30, 38);
-    // Vẽ vòng tròn nền lớn chuẩn bán kính R để toàn bộ avatar nhóm nằm gọn trong hình tròn
+    let dark_mode = painter.ctx().style().visuals.dark_mode;
+    let border_col = if dark_mode {
+        Color32::from_rgb(34, 38, 43)
+    } else {
+        Color32::from_rgb(248, 250, 252)
+    };
+    let ring_col = if dark_mode {
+        Color32::from_rgba_unmultiplied(255, 255, 255, 24)
+    } else {
+        Color32::from_rgba_unmultiplied(15, 23, 42, 24)
+    };
+    let counter_bg = if dark_mode {
+        Color32::from_rgb(48, 54, 63)
+    } else {
+        Color32::from_rgb(226, 234, 245)
+    };
+    let counter_fg = if dark_mode {
+        Color32::from_rgb(215, 221, 230)
+    } else {
+        Color32::from_rgb(51, 65, 85)
+    };
+    // Paint outer circular frame matching radius R so group composite stays clipped to a circle.
     painter.circle_filled(center, radius, border_col);
-    painter.circle_stroke(
-        center,
-        radius,
-        Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 24)),
-    );
+    painter.circle_stroke(center, radius, Stroke::new(1.0_f32, ring_col));
 
     let n_slots = slots.len().min(4);
     if n_slots == 2 {
@@ -904,7 +1144,7 @@ pub(super) fn paint_user_avatar(
         let show_counter = total_members > 4;
         if show_counter {
             painter.circle_filled(p_br, sub_r + 1.2, border_col);
-            painter.circle_filled(p_br, sub_r, Color32::from_rgb(52, 60, 76));
+            painter.circle_filled(p_br, sub_r, counter_bg);
             let cnt_txt = if total_members > 99 {
                 "99+".to_string()
             } else {
@@ -915,7 +1155,7 @@ pub(super) fn paint_user_avatar(
                 egui::Align2::CENTER_CENTER,
                 cnt_txt,
                 FontId::proportional((sub_r * 0.76).max(8.0)),
-                Color32::from_rgb(220, 228, 242),
+                counter_fg,
             );
         } else if let Some((ref m_name, ref m_url)) = slots.get(3) {
             painter.circle_filled(p_br, sub_r + 1.2, border_col);
@@ -1016,6 +1256,23 @@ pub mod lucide {
     pub const TRASH_2: &str = "\u{e18e}";
     pub const INFO: &str = "\u{e0f9}";
     pub const DOWNLOAD: &str = "\u{e0b2}";
+    pub const ALERT_TRIANGLE: &str = "\u{e193}";
+    pub const ARROW_DOWN_LEFT: &str = "\u{e043}";
+    pub const ARROW_LEFT: &str = "\u{e048}";
+    pub const ARROW_RIGHT: &str = "\u{e049}";
+    pub const ARROW_UP_RIGHT: &str = "\u{e04d}";
+    pub const BAR_CHART_2: &str = "\u{e068}";
+    pub const BELL_OFF: &str = "\u{e05a}";
+    pub const CHECK_CIRCLE: &str = "\u{e07c}";
+    pub const ELLIPSIS: &str = "\u{e0b6}";
+    pub const EYE: &str = "\u{e0ba}";
+    pub const EYE_OFF: &str = "\u{e0bb}";
+    pub const HEART: &str = "\u{e0f2}";
+    pub const MAP_PIN: &str = "\u{e111}";
+    pub const PAUSE: &str = "\u{e12e}";
+    pub const PENCIL: &str = "\u{e1f9}";
+    pub const PLAY: &str = "\u{e13c}";
+    pub const SAVE: &str = "\u{e14d}";
 }
 
 pub(super) fn draw_lucide_icon(
@@ -1415,27 +1672,46 @@ pub(super) fn load_default_emoji_textures(ctx: &egui::Context) -> HashMap<String
     map
 }
 
-/// Render an iOS/Zalo PC style rounded Toggle Switch in pure egui.
+/// Render a styled rounded Toggle Switch in pure egui.
 pub(super) fn render_toggle_switch(
     ui: &mut egui::Ui,
     value: &mut bool,
     pal: &ThemePalette,
 ) -> egui::Response {
-    let (rect, mut resp) = ui.allocate_exact_size(Vec2::new(38.0, 20.0), Sense::click());
-    if resp.clicked() {
+    let enabled = ui.is_enabled();
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, mut resp) = ui.allocate_exact_size(Vec2::new(38.0, 20.0), sense);
+    if enabled && resp.clicked() {
         *value = !*value;
         resp.mark_changed();
     }
-    resp = resp.on_hover_cursor(CursorIcon::PointingHand);
+    if enabled {
+        resp = resp.on_hover_cursor(CursorIcon::PointingHand);
+    }
 
     let bg = if *value {
-        pal.primary
+        if enabled {
+            pal.primary
+        } else {
+            pal.soft_stroke(pal.primary)
+        }
     } else if pal.is_dark {
-        Color32::from_rgb(58, 63, 75)
+        pal.surface_subtle
     } else {
-        Color32::from_rgb(203, 213, 225)
+        pal.border
     };
     ui.painter().rect_filled(rect, Rounding::same(10.0), bg);
+    if enabled && resp.hovered() {
+        ui.painter().rect_stroke(
+            rect,
+            Rounding::same(10.0),
+            Stroke::new(1.0_f32, pal.primary),
+        );
+    }
 
     let knob_radius = 7.5_f32;
     let knob_x = if *value {
@@ -1443,12 +1719,319 @@ pub(super) fn render_toggle_switch(
     } else {
         rect.left() + 10.0
     };
-    ui.painter().circle_filled(
-        Pos2::new(knob_x, rect.center().y),
-        knob_radius,
-        Color32::WHITE,
-    );
+    let knob_col = if enabled {
+        Color32::WHITE
+    } else {
+        Color32::from_rgba_unmultiplied(255, 255, 255, 180)
+    };
+    ui.painter()
+        .circle_filled(Pos2::new(knob_x, rect.center().y), knob_radius, knob_col);
     resp
+}
+
+/// Returns `font_family_semibold()` if bound in `ui`'s font definitions, else `Proportional`.
+pub(in crate::gui) fn semibold_family_for(ui: &egui::Ui) -> egui::FontFamily {
+    let fam = font_family_semibold();
+    if ui.fonts(|f| f.families().contains(&fam)) {
+        fam
+    } else {
+        egui::FontFamily::Proportional
+    }
+}
+
+/// Build a semibold `RichText` that safely falls back to `.strong()` on unconfigured test contexts.
+pub(in crate::gui) fn semibold_text_ui(
+    ui: &egui::Ui,
+    text: impl Into<String>,
+    size: f32,
+    color: Color32,
+) -> RichText {
+    let fam = font_family_semibold();
+    if ui.fonts(|f| f.families().contains(&fam)) {
+        RichText::new(text.into())
+            .font(FontId::new(size, fam))
+            .color(color)
+    } else {
+        RichText::new(text.into()).size(size).color(color).strong()
+    }
+}
+
+/// Build a `RichText` rendered with the bundled SemiBold font face and explicit color.
+pub(in crate::gui) fn semibold_text(
+    text: impl Into<String>,
+    size: f32,
+    color: Color32,
+) -> RichText {
+    RichText::new(text.into())
+        .font(FontId::new(size, font_family_semibold()))
+        .color(color)
+}
+
+/// Semantic button visual tone shared across modals, chat cards, and workspace panels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::gui) enum BtnTone {
+    Primary,
+    Secondary,
+    Accent,
+    Success,
+    DangerSoft,
+    DangerSolid,
+    Ghost,
+}
+
+/// Render a standardized CTA button honoring theme contrast, corner radius, and enabled cursor.
+pub(in crate::gui) fn themed_button(
+    ui: &mut egui::Ui,
+    label: impl Into<String>,
+    tone: BtnTone,
+    height: f32,
+    pal: &ThemePalette,
+) -> egui::Response {
+    let enabled = ui.is_enabled();
+    let font_size = if height >= BTN_HEIGHT_MD {
+        FONT_MD
+    } else {
+        FONT_SM
+    };
+    let (fg, bg, stroke, use_semibold) = match tone {
+        BtnTone::Primary => (pal.primary_fg, pal.primary, Stroke::NONE, true),
+        BtnTone::Secondary => (
+            pal.text_primary,
+            pal.surface_subtle,
+            Stroke::new(1.0_f32, pal.border),
+            false,
+        ),
+        BtnTone::Accent => (
+            pal.primary_hover,
+            pal.soft_tint(pal.primary),
+            Stroke::new(1.0_f32, pal.soft_stroke(pal.primary)),
+            true,
+        ),
+        BtnTone::Success => (pal.accent_online_fg, pal.accent_online, Stroke::NONE, true),
+        BtnTone::DangerSoft => (
+            pal.danger_text,
+            pal.soft_tint(pal.danger),
+            Stroke::new(1.0_f32, pal.soft_stroke(pal.danger)),
+            true,
+        ),
+        BtnTone::DangerSolid => (Color32::WHITE, pal.danger, Stroke::NONE, true),
+        BtnTone::Ghost => (
+            pal.text_secondary,
+            Color32::TRANSPARENT,
+            Stroke::NONE,
+            false,
+        ),
+    };
+    let fg = if enabled { fg } else { pal.text_muted };
+    let text = if use_semibold {
+        semibold_text_ui(ui, label, font_size, fg)
+    } else {
+        RichText::new(label.into()).size(font_size).color(fg)
+    };
+    let btn = egui::Button::new(text)
+        .fill(bg)
+        .stroke(stroke)
+        .rounding(Rounding::same(RADIUS_MD))
+        .wrap_mode(egui::TextWrapMode::Extend)
+        .min_size(Vec2::new(0.0, height));
+    let resp = ui.add(btn);
+    if enabled {
+        resp.on_hover_cursor(CursorIcon::PointingHand)
+    } else {
+        resp
+    }
+}
+
+/// Standard filled primary CTA (`BTN_HEIGHT_MD`).
+pub(in crate::gui) fn btn_primary(
+    ui: &mut egui::Ui,
+    label: impl Into<String>,
+    pal: &ThemePalette,
+) -> egui::Response {
+    themed_button(ui, label, BtnTone::Primary, BTN_HEIGHT_MD, pal)
+}
+
+/// Standard subtle bordered secondary CTA (`BTN_HEIGHT_MD`).
+pub(in crate::gui) fn btn_secondary(
+    ui: &mut egui::Ui,
+    label: impl Into<String>,
+    pal: &ThemePalette,
+) -> egui::Response {
+    themed_button(ui, label, BtnTone::Secondary, BTN_HEIGHT_MD, pal)
+}
+
+/// Soft-tinted accent CTA (`BTN_HEIGHT_MD`).
+pub(in crate::gui) fn btn_accent(
+    ui: &mut egui::Ui,
+    label: impl Into<String>,
+    pal: &ThemePalette,
+) -> egui::Response {
+    themed_button(ui, label, BtnTone::Accent, BTN_HEIGHT_MD, pal)
+}
+
+/// Soft-tinted destructive CTA (`BTN_HEIGHT_MD`).
+pub(in crate::gui) fn btn_danger_soft(
+    ui: &mut egui::Ui,
+    label: impl Into<String>,
+    pal: &ThemePalette,
+) -> egui::Response {
+    themed_button(ui, label, BtnTone::DangerSoft, BTN_HEIGHT_MD, pal)
+}
+
+/// Solid destructive CTA (`BTN_HEIGHT_MD`).
+pub(in crate::gui) fn btn_danger_solid(
+    ui: &mut egui::Ui,
+    label: impl Into<String>,
+    pal: &ThemePalette,
+) -> egui::Response {
+    themed_button(ui, label, BtnTone::DangerSolid, BTN_HEIGHT_MD, pal)
+}
+
+/// Unified pill tab / filter chip (`28px` height, `RADIUS_MD`).
+pub(in crate::gui) fn btn_pill_tab(
+    ui: &mut egui::Ui,
+    label: &str,
+    selected: bool,
+    pal: &ThemePalette,
+) -> egui::Response {
+    let text = if selected {
+        semibold_text(label, FONT_SM, pal.link_text)
+    } else {
+        RichText::new(label).size(FONT_SM).color(pal.text_primary)
+    };
+    let btn = egui::Button::new(text)
+        .fill(if selected {
+            pal.bg_selected
+        } else {
+            pal.surface_subtle
+        })
+        .stroke(Stroke::new(
+            if selected { 1.4_f32 } else { 1.0_f32 },
+            if selected { pal.primary } else { pal.border },
+        ))
+        .rounding(Rounding::same(RADIUS_MD))
+        .wrap_mode(egui::TextWrapMode::Extend)
+        .min_size(Vec2::new(0.0, 28.0));
+    let resp = ui.add(btn);
+    if ui.is_enabled() {
+        resp.on_hover_cursor(CursorIcon::PointingHand)
+    } else {
+        resp
+    }
+}
+
+/// Options for [`icon_button`].
+#[derive(Clone, Copy)]
+pub(in crate::gui) struct IconBtnOpts<'a> {
+    pub size: Vec2,
+    pub rounding: f32,
+    pub icon_size: f32,
+    pub active: bool,
+    pub danger: bool,
+    pub tooltip: Option<&'a str>,
+}
+
+/// Render a vector-icon button with uniform hover, active tint, tooltip, and pointing hand cursor.
+pub(in crate::gui) fn icon_button(
+    ui: &mut egui::Ui,
+    pal: &ThemePalette,
+    icon: &str,
+    opts: IconBtnOpts<'_>,
+) -> egui::Response {
+    let enabled = ui.is_enabled();
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, mut resp) = ui.allocate_exact_size(opts.size, sense);
+    let fill = if opts.active {
+        pal.bg_selected
+    } else if enabled && resp.hovered() {
+        if opts.danger {
+            pal.soft_tint(pal.danger)
+        } else {
+            pal.bg_hover
+        }
+    } else {
+        Color32::TRANSPARENT
+    };
+    if fill != Color32::TRANSPARENT {
+        ui.painter()
+            .rect_filled(rect, Rounding::same(opts.rounding), fill);
+    }
+    let fg = if !enabled {
+        pal.text_muted
+    } else if opts.danger && resp.hovered() {
+        pal.danger_text
+    } else if opts.active {
+        pal.link_text
+    } else if resp.hovered() {
+        pal.text_primary
+    } else {
+        pal.text_secondary
+    };
+    draw_lucide_icon(ui.painter(), rect.center(), icon, opts.icon_size, fg);
+    if enabled {
+        resp = resp.on_hover_cursor(CursorIcon::PointingHand);
+    }
+    if let Some(tip) = opts.tooltip.filter(|s| !s.is_empty()) {
+        resp = resp.on_hover_text(tip);
+    }
+    resp
+}
+
+/// Shared elevated popup frame (menus, hover bars, contextual sticker/mention popovers).
+pub(in crate::gui) fn floating_popup_frame(pal: &ThemePalette) -> egui::Frame {
+    egui::Frame::none()
+        .fill(pal.bg_elevated)
+        .stroke(Stroke::new(1.0_f32, pal.border))
+        .rounding(Rounding::same(RADIUS_LG))
+        .shadow(pal.popover_shadow())
+        .inner_margin(Margin::same(6.0))
+}
+
+/// Shared card frame for nested structured blocks inside chat bubbles and panels.
+pub(in crate::gui) fn embedded_card_frame(pal: &ThemePalette) -> egui::Frame {
+    egui::Frame::none()
+        .fill(pal.bg_elevated)
+        .stroke(Stroke::new(1.0_f32, pal.border))
+        .rounding(Rounding::same(RADIUS_MD))
+        .inner_margin(Margin::symmetric(10.0, 8.0))
+}
+
+/// Unified accordion header for the conversation info drawer with hover fill and pointer cursor.
+pub(in crate::gui) fn drawer_accordion_header(
+    ui: &mut egui::Ui,
+    pal: &ThemePalette,
+    title: &str,
+    open: bool,
+    width: f32,
+) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width.max(120.0), 34.0), Sense::click());
+    if resp.hovered() {
+        ui.painter()
+            .rect_filled(rect, Rounding::same(RADIUS_SM), pal.bg_hover);
+    }
+    ui.painter().text(
+        Pos2::new(rect.left() + SPACE_SM, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        title,
+        FontId::new(FONT_MD, semibold_family_for(ui)),
+        pal.text_primary,
+    );
+    draw_lucide_icon(
+        ui.painter(),
+        Pos2::new(rect.right() - 12.0, rect.center().y),
+        if open {
+            lucide::CHEVRON_DOWN
+        } else {
+            lucide::CHEVRON_RIGHT
+        },
+        14.0,
+        pal.text_secondary,
+    );
+    resp.on_hover_cursor(CursorIcon::PointingHand)
 }
 
 static CJK_LOADED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -1737,36 +2320,67 @@ pub(super) fn style_context_menu(ui: &mut egui::Ui, pal: &ThemePalette, width: f
     v.widgets.active.rounding = r;
 }
 
-pub(super) fn context_menu_item(
+/// Semantic color tone for context menu rows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::gui) enum MenuItemTone {
+    Normal,
+    Warning,
+    Danger,
+}
+
+/// Options for [`context_menu_item_ex`].
+#[derive(Clone, Copy)]
+pub(in crate::gui) struct MenuItemOpts<'a> {
+    pub icon: Option<&'a str>,
+    pub trailing_icon: Option<&'a str>,
+    pub tone: MenuItemTone,
+    pub enabled: bool,
+}
+
+/// Render a unified context menu row supporting normal, warning, danger, and disabled states.
+pub(in crate::gui) fn context_menu_item_ex(
     ui: &mut egui::Ui,
-    icon: Option<&str>,
     label: &str,
+    opts: MenuItemOpts<'_>,
     pal: &ThemePalette,
-    is_danger: bool,
 ) -> egui::Response {
     let w = ui
         .available_width()
         .clamp(120.0, ui.max_rect().width().max(120.0));
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 28.0), Sense::click());
-    if resp.hovered() {
-        let fill = if is_danger {
-            pal.soft_tint(pal.danger)
-        } else {
-            pal.bg_hover
-        };
-        ui.painter().rect_filled(rect, Rounding::same(6.0), fill);
-    }
-    let text_col = if is_danger {
-        pal.danger_text
+    let sense = if opts.enabled {
+        Sense::click()
     } else {
-        pal.text_primary
+        Sense::hover()
     };
-    let text_x = if let Some(ic) = icon {
-        let ic_col = if is_danger {
-            pal.danger_text
-        } else {
-            pal.text_secondary
+    let (rect, mut resp) = ui.allocate_exact_size(Vec2::new(w, 28.0), sense);
+    if opts.enabled && resp.hovered() {
+        let fill = match opts.tone {
+            MenuItemTone::Normal => pal.bg_hover,
+            MenuItemTone::Warning => pal.soft_tint(pal.warning),
+            MenuItemTone::Danger => pal.soft_tint(pal.danger),
         };
+        ui.painter()
+            .rect_filled(rect, Rounding::same(RADIUS_SM), fill);
+    }
+    let text_col = if !opts.enabled {
+        pal.text_muted
+    } else {
+        match opts.tone {
+            MenuItemTone::Normal => pal.text_primary,
+            MenuItemTone::Warning => pal.stranger_fg(),
+            MenuItemTone::Danger => pal.danger_text,
+        }
+    };
+    let ic_col = if !opts.enabled {
+        pal.text_muted
+    } else {
+        match opts.tone {
+            MenuItemTone::Normal => pal.text_secondary,
+            MenuItemTone::Warning => pal.stranger_fg(),
+            MenuItemTone::Danger => pal.danger_text,
+        }
+    };
+    let text_x = if let Some(ic) = opts.icon {
         draw_lucide_icon(
             ui.painter(),
             Pos2::new(rect.left() + 14.0, rect.center().y),
@@ -1785,7 +2399,43 @@ pub(super) fn context_menu_item(
         FontId::proportional(12.5),
         text_col,
     );
-    resp.on_hover_cursor(CursorIcon::PointingHand)
+    if let Some(trailing) = opts.trailing_icon {
+        draw_lucide_icon(
+            ui.painter(),
+            Pos2::new(rect.right() - 12.0, rect.center().y),
+            trailing,
+            12.0,
+            ic_col,
+        );
+    }
+    if opts.enabled {
+        resp = resp.on_hover_cursor(CursorIcon::PointingHand);
+    }
+    resp
+}
+
+pub(in crate::gui) fn context_menu_item(
+    ui: &mut egui::Ui,
+    icon: Option<&str>,
+    label: &str,
+    pal: &ThemePalette,
+    is_danger: bool,
+) -> egui::Response {
+    context_menu_item_ex(
+        ui,
+        label,
+        MenuItemOpts {
+            icon,
+            trailing_icon: None,
+            tone: if is_danger {
+                MenuItemTone::Danger
+            } else {
+                MenuItemTone::Normal
+            },
+            enabled: true,
+        },
+        pal,
+    )
 }
 
 pub(super) fn context_menu_color_dot_item(

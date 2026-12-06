@@ -598,6 +598,7 @@ pub(in crate::gui) fn append_md_run_to_job(
     base_size: f32,
     base_color: Color32,
     pal: &ThemePalette,
+    semibold_family: &egui::FontFamily,
 ) {
     match run {
         InlineMdRun::Plain(s) => job.append(
@@ -613,12 +614,8 @@ pub(in crate::gui) fn append_md_run_to_job(
             s,
             0.0,
             egui::TextFormat {
-                font_id: FontId::proportional(base_size + 0.4),
-                color: if pal.is_dark {
-                    Color32::WHITE
-                } else {
-                    pal.text_primary
-                },
+                font_id: FontId::new(base_size, semibold_family.clone()),
+                color: base_color,
                 ..Default::default()
             },
         ),
@@ -657,7 +654,7 @@ pub(in crate::gui) fn append_md_run_to_job(
             0.0,
             egui::TextFormat {
                 font_id: FontId::monospace((base_size - 0.8).max(11.0)),
-                color: pal.link_text,
+                color: pal.text_primary,
                 background: pal.code_bg,
                 ..Default::default()
             },
@@ -726,23 +723,13 @@ pub(in crate::gui) fn render_markdown_inline_rich_opts(
         .iter()
         .any(|r| matches!(r, InlineMdRun::Mention(s) if !is_all_mention(s)));
 
-    if links.len() <= 1 && !has_clickable_mention {
+    let sb_fam = semibold_family_for(ui);
+    if links.is_empty() && !has_clickable_mention {
         let mut job = egui::text::LayoutJob::default();
         for run in &runs {
-            append_md_run_to_job(&mut job, run, base_size, base_color, pal);
+            append_md_run_to_job(&mut job, run, base_size, base_color, pal, &sb_fam);
         }
-        if let Some(&url) = links.first() {
-            let resp = ui.add(egui::Label::new(job).wrap().sense(Sense::click()));
-            if resp
-                .on_hover_cursor(CursorIcon::PointingHand)
-                .on_hover_text(url)
-                .clicked()
-            {
-                let _ = open_external_url(url);
-            }
-        } else {
-            ui.add(egui::Label::new(job).wrap());
-        }
+        ui.add(egui::Label::new(job).wrap());
         return None;
     }
 
@@ -766,7 +753,14 @@ pub(in crate::gui) fn render_markdown_inline_rich_opts(
                     } else {
                         InlineMdRun::Plain(label.clone())
                     };
-                    append_md_run_to_job(&mut link_job, &run_view, base_size, base_color, pal);
+                    append_md_run_to_job(
+                        &mut link_job,
+                        &run_view,
+                        base_size,
+                        base_color,
+                        pal,
+                        &sb_fam,
+                    );
                     if safe {
                         let resp = ui.add(egui::Label::new(link_job).wrap().sense(Sense::click()));
                         if resp
@@ -792,6 +786,7 @@ pub(in crate::gui) fn render_markdown_inline_rich_opts(
                         base_size,
                         base_color,
                         pal,
+                        &sb_fam,
                     );
                     let resp = ui.add(egui::Label::new(m_job).sense(Sense::click()));
                     if resp.hovered() {
@@ -810,7 +805,7 @@ pub(in crate::gui) fn render_markdown_inline_rich_opts(
                     }
                 }
                 _ => {
-                    append_md_run_to_job(&mut chunk, run, base_size, base_color, pal);
+                    append_md_run_to_job(&mut chunk, run, base_size, base_color, pal, &sb_fam);
                 }
             }
         }
@@ -929,21 +924,20 @@ pub(in crate::gui) fn render_code_block(
         lang.to_string()
     };
     egui::Frame::none()
-        .fill(pal.bg_input)
+        .fill(pal.code_bg)
         .stroke(Stroke::new(1.0_f32, pal.border))
-        .rounding(Rounding::same(6.0))
+        .rounding(Rounding::same(RADIUS_SM))
         .inner_margin(Margin::symmetric(10.0, 7.0))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label(
                     RichText::new(title)
-                        .size(11.5)
+                        .size(FONT_XS)
                         .color(pal.text_muted)
                         .monospace(),
                 );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui
-                        .small_button("📋 Copy")
+                    if btn_secondary(ui, format!("{} Sao chép", lucide::COPY), pal)
                         .on_hover_text("Sao chép code")
                         .clicked()
                     {
@@ -956,7 +950,7 @@ pub(in crate::gui) fn render_code_block(
                 egui::Label::new(
                     RichText::new(body)
                         .font(FontId::monospace(12.6))
-                        .color(pal.primary_hover),
+                        .color(pal.text_primary),
                 )
                 .wrap(),
             );
@@ -1344,8 +1338,8 @@ pub(in crate::gui) fn render_message_body(
                     clipped.text(
                         rect.center() + Vec2::new(0.0, 29.0),
                         egui::Align2::CENTER_CENTER,
-                        "↻ Nhấn để thử tải lại",
-                        FontId::proportional(11.5),
+                        format!("{} Nhấn để thử tải lại", lucide::REFRESH),
+                        FontId::proportional(FONT_XS),
                         pal.link_text,
                     );
                     if resp
@@ -1448,57 +1442,55 @@ pub(in crate::gui) fn render_message_body(
     let card_text = strip_recall_prefix(trimmed_text);
     if msg.kind == crate::message_model::MessageKind::Location || card_text.starts_with("[Vị trí]")
     {
-        egui::Frame::none()
-            .fill(pal.bg_elevated)
-            .stroke(Stroke::new(1.0_f32, pal.border))
-            .rounding(Rounding::same(8.0))
-            .inner_margin(Margin::symmetric(10.0, 7.0))
-            .show(ui, |ui| {
-                ui.set_max_width(max_text_width);
-                ui.label(
-                    RichText::new("📍 Vị trí đã chia sẻ")
-                        .size(13.0)
-                        .color(text_col)
-                        .strong(),
+        embedded_card_frame(pal).show(ui, |ui| {
+            ui.set_max_width(max_text_width);
+            ui.label(semibold_text(
+                format!("{} Vị trí đã chia sẻ", lucide::MAP_PIN),
+                FONT_MD,
+                pal.text_primary,
+            ));
+            let detail = card_text
+                .strip_prefix("[Vị trí]")
+                .unwrap_or(card_text)
+                .trim();
+            if !detail.is_empty() {
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(detail)
+                            .size(FONT_SM)
+                            .color(pal.text_secondary),
+                    )
+                    .wrap(),
                 );
-                let detail = card_text
-                    .strip_prefix("[Vị trí]")
-                    .unwrap_or(card_text)
-                    .trim();
-                if !detail.is_empty() {
-                    ui.add(
-                        egui::Label::new(RichText::new(detail).size(12.2).color(meta_col)).wrap(),
-                    );
-                }
-            });
+            }
+        });
         return None;
     }
     if msg.kind == crate::message_model::MessageKind::Contact
         || card_text.starts_with("[Danh thiếp]")
     {
-        egui::Frame::none()
-            .fill(pal.bg_elevated)
-            .stroke(Stroke::new(1.0_f32, pal.border))
-            .rounding(Rounding::same(8.0))
-            .inner_margin(Margin::symmetric(10.0, 7.0))
-            .show(ui, |ui| {
-                ui.set_max_width(max_text_width);
-                ui.label(
-                    RichText::new(format!("{} Danh thiếp Zalo", lucide::USER))
-                        .size(13.0)
-                        .color(text_col)
-                        .strong(),
+        embedded_card_frame(pal).show(ui, |ui| {
+            ui.set_max_width(max_text_width);
+            ui.label(semibold_text(
+                format!("{} Danh thiếp Zalo", lucide::USER),
+                FONT_MD,
+                pal.text_primary,
+            ));
+            let detail = card_text
+                .strip_prefix("[Danh thiếp]")
+                .unwrap_or(card_text)
+                .trim();
+            if !detail.is_empty() {
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(detail)
+                            .size(FONT_SM)
+                            .color(pal.text_secondary),
+                    )
+                    .wrap(),
                 );
-                let detail = card_text
-                    .strip_prefix("[Danh thiếp]")
-                    .unwrap_or(card_text)
-                    .trim();
-                if !detail.is_empty() {
-                    ui.add(
-                        egui::Label::new(RichText::new(detail).size(12.2).color(meta_col)).wrap(),
-                    );
-                }
-            });
+            }
+        });
         return None;
     }
     if card_text.starts_with("[Khảo sát]")
@@ -1508,24 +1500,22 @@ pub(in crate::gui) fn render_message_body(
         let title_tag = if card_text.starts_with("[Album]") {
             format!("{} Album ảnh", lucide::IMAGE)
         } else {
-            "📊 Bình chọn nhóm".to_string()
+            format!("{} Bình chọn nhóm", lucide::BAR_CHART_2)
         };
         let rest = card_text
             .split_once(']')
             .map(|(_, r)| r.trim())
             .unwrap_or(card_text);
-        egui::Frame::none()
-            .fill(pal.bg_elevated)
-            .stroke(Stroke::new(1.0_f32, pal.border))
-            .rounding(Rounding::same(8.0))
-            .inner_margin(Margin::symmetric(10.0, 7.0))
-            .show(ui, |ui| {
-                ui.set_max_width(max_text_width);
-                ui.label(RichText::new(title_tag).size(13.0).color(text_col).strong());
-                if !rest.is_empty() {
-                    ui.add(egui::Label::new(RichText::new(rest).size(12.5).color(meta_col)).wrap());
-                }
-            });
+        embedded_card_frame(pal).show(ui, |ui| {
+            ui.set_max_width(max_text_width);
+            ui.label(semibold_text(title_tag, FONT_MD, pal.text_primary));
+            if !rest.is_empty() {
+                ui.add(
+                    egui::Label::new(RichText::new(rest).size(FONT_SM).color(pal.text_secondary))
+                        .wrap(),
+                );
+            }
+        });
         return None;
     }
 

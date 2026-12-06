@@ -41,7 +41,10 @@ impl crate::gui::ZaloGuiApp {
                         e.timestamp, e.latency_ms, e.status
                     ));
                     if let Some(err) = &e.error_msg {
-                        ui.colored_label(Color32::RED, format!("Lỗi: {err}"));
+                        ui.colored_label(
+                            crate::gui::theme::ThemePalette::dark().danger_text,
+                            format!("Lỗi: {err}"),
+                        );
                     }
                     ui.separator();
 
@@ -74,11 +77,12 @@ impl crate::gui::ZaloGuiApp {
                     ui.label("Bấm 'Làm mới quét' để chạy kiểm tra.");
                 }
 
+                let dev_pal = self.palette();
                 for f in &self.scanner_findings {
                     let (badge_text, color) = match f.level {
-                        FindingLevel::Info => ("INFO", Color32::from_rgb(40, 167, 69)),
-                        FindingLevel::Warning => ("CẢNH BÁO", Color32::from_rgb(255, 193, 7)),
-                        FindingLevel::Critical => ("NGHIÊM TRỌNG", Color32::RED),
+                        FindingLevel::Info => ("INFO", dev_pal.accent_online),
+                        FindingLevel::Warning => ("CẢNH BÁO", dev_pal.warning),
+                        FindingLevel::Critical => ("NGHIÊM TRỌNG", dev_pal.danger_text),
                     };
 
                     egui::Frame::group(ui.style())
@@ -92,7 +96,7 @@ impl crate::gui::ZaloGuiApp {
                             ui.label(&f.detail);
                             ui.label(
                                 RichText::new(format!("Khắc phục: {}", f.suggestion))
-                                    .color(Color32::from_rgb(0, 104, 255)),
+                                    .color(dev_pal.link_text),
                             );
                         });
                     ui.add_space(6.0);
@@ -250,10 +254,11 @@ impl crate::gui::ZaloGuiApp {
 
                 ui.add_space(12.0);
 
-                let active_row_bg = if pal.is_dark {
-                    Color32::from_rgb(28, 56, 98) // Solid dark Zalo blue highlight (like Zalo PC screenshot)
+                let active_row_bg = pal.bg_selected;
+                let active_row_fg = if pal.is_dark {
+                    Color32::WHITE
                 } else {
-                    Color32::from_rgb(229, 241, 255)
+                    pal.link_text
                 };
 
                 for (tab, icon, label) in [
@@ -279,10 +284,10 @@ impl crate::gui::ZaloGuiApp {
                         .allocate_exact_size(Vec2::new(ui.available_width(), 44.0), Sense::click());
                     if active {
                         ui.painter()
-                            .rect_filled(row_r, Rounding::same(8.0), active_row_bg);
+                            .rect_filled(row_r, Rounding::same(RADIUS_MD), active_row_bg);
                     } else if row_resp.hovered() {
                         ui.painter()
-                            .rect_filled(row_r, Rounding::same(8.0), pal.bg_hover);
+                            .rect_filled(row_r, Rounding::same(RADIUS_MD), pal.bg_hover);
                     }
                     draw_lucide_icon(
                         ui.painter(),
@@ -290,7 +295,7 @@ impl crate::gui::ZaloGuiApp {
                         icon,
                         17.0,
                         if active {
-                            Color32::WHITE
+                            active_row_fg
                         } else {
                             pal.text_secondary
                         },
@@ -299,9 +304,16 @@ impl crate::gui::ZaloGuiApp {
                         Pos2::new(row_r.left() + 44.0, row_r.center().y),
                         egui::Align2::LEFT_CENTER,
                         label,
-                        FontId::proportional(13.5),
+                        FontId::new(
+                            13.5,
+                            if active {
+                                font_family_semibold()
+                            } else {
+                                egui::FontFamily::Proportional
+                            },
+                        ),
                         if active {
-                            Color32::WHITE
+                            active_row_fg
                         } else {
                             pal.text_primary
                         },
@@ -725,16 +737,15 @@ impl crate::gui::ZaloGuiApp {
                 ui.add_space(10.0);
 
                 let all_selected = self.feed_target_uid.is_empty();
-                let all_btn = egui::Button::new(
-                    RichText::new(format!("{}  Nhật ký tất cả mọi người", lucide::GLOBE))
-                        .size(12.8)
-                        .color(if all_selected {
-                            Color32::WHITE
-                        } else {
-                            pal.text_primary
-                        })
-                        .strong(),
-                )
+                let all_btn = egui::Button::new(semibold_text(
+                    format!("{}  Nhật ký tất cả mọi người", lucide::GLOBE),
+                    12.8,
+                    if all_selected {
+                        pal.primary_fg
+                    } else {
+                        pal.text_primary
+                    },
+                ))
                 .fill(if all_selected {
                     pal.primary
                 } else {
@@ -745,7 +756,7 @@ impl crate::gui::ZaloGuiApp {
                 } else {
                     Stroke::new(1.0_f32, pal.border)
                 })
-                .rounding(Rounding::same(8.0))
+                .rounding(Rounding::same(RADIUS_MD))
                 .min_size(Vec2::new(ui.available_width(), 34.0));
                 if ui
                     .add(all_btn)
@@ -802,22 +813,20 @@ impl crate::gui::ZaloGuiApp {
                                 Sense::click(),
                             );
                             if is_sel {
-                                let active_bg = if pal.is_dark {
-                                    Color32::from_rgb(28, 56, 98)
-                                } else {
-                                    pal.primary.linear_multiply(0.16)
-                                };
-                                ui.painter()
-                                    .rect_filled(row_rect, Rounding::same(8.0), active_bg);
+                                ui.painter().rect_filled(
+                                    row_rect,
+                                    Rounding::same(RADIUS_MD),
+                                    pal.bg_selected,
+                                );
                                 ui.painter().rect_stroke(
                                     row_rect,
-                                    Rounding::same(8.0),
-                                    Stroke::new(1.0_f32, pal.primary.linear_multiply(0.55)),
+                                    Rounding::same(RADIUS_MD),
+                                    Stroke::new(1.0_f32, pal.soft_stroke(pal.primary)),
                                 );
                             } else if row_resp.hovered() {
                                 ui.painter().rect_filled(
                                     row_rect,
-                                    Rounding::same(8.0),
+                                    Rounding::same(RADIUS_MD),
                                     pal.bg_hover,
                                 );
                             }
@@ -858,7 +867,7 @@ impl crate::gui::ZaloGuiApp {
                                 sub_line,
                                 FontId::proportional(11.3),
                                 if is_sel && pal.is_dark {
-                                    Color32::from_rgb(190, 212, 248)
+                                    pal.text_primary
                                 } else {
                                     pal.text_secondary
                                 },
@@ -906,23 +915,22 @@ impl crate::gui::ZaloGuiApp {
                             ),
                         ] {
                             let active = self.feed_modal_tab == tab;
-                            let btn = egui::Button::new(
-                                RichText::new(format!("{icon}  {title}"))
-                                    .size(13.2)
-                                    .color(if active {
-                                        Color32::WHITE
-                                    } else {
-                                        pal.text_secondary
-                                    })
-                                    .strong(),
-                            )
+                            let btn = egui::Button::new(semibold_text(
+                                format!("{icon}  {title}"),
+                                13.2,
+                                if active {
+                                    pal.primary_fg
+                                } else {
+                                    pal.text_secondary
+                                },
+                            ))
                             .fill(if active { pal.primary } else { pal.bg_elevated })
                             .stroke(if active {
                                 Stroke::NONE
                             } else {
                                 Stroke::new(1.0_f32, pal.border)
                             })
-                            .rounding(Rounding::same(8.0))
+                            .rounding(Rounding::same(RADIUS_MD))
                             .min_size(Vec2::new(145.0, 34.0));
                             if ui
                                 .add(btn)
@@ -1503,9 +1511,9 @@ impl crate::gui::ZaloGuiApp {
                                 ui.horizontal(|ui| {
                                     ui.spacing_mut().item_spacing.x = 5.0;
                                     ui.label(
-                                        RichText::new("♥")
+                                        RichText::new(lucide::HEART)
                                             .size(13.5)
-                                            .color(Color32::from_rgb(239, 68, 68)),
+                                            .color(pal.danger_text),
                                     );
                                     ui.label(
                                         RichText::new(format!(
@@ -1566,24 +1574,18 @@ impl crate::gui::ZaloGuiApp {
                                 .strong(),
                         );
                         ui.add_space(10.0);
-                        if !target_filter.is_empty() {
-                            let all_b = egui::Button::new(
-                                RichText::new("Xem Nhật ký tất cả mọi người")
-                                    .size(12.5)
-                                    .color(Color32::WHITE)
-                                    .strong(),
+                        if !target_filter.is_empty()
+                            && themed_button(
+                                ui,
+                                "Xem Nhật ký tất cả mọi người",
+                                BtnTone::Primary,
+                                34.0,
+                                pal,
                             )
-                            .fill(pal.primary)
-                            .rounding(Rounding::same(8.0))
-                            .min_size(Vec2::new(200.0, 34.0));
-                            if ui
-                                .add(all_b)
-                                .on_hover_cursor(CursorIcon::PointingHand)
-                                .clicked()
-                            {
-                                self.feed_target_uid.clear();
-                                self.feed_profile = None;
-                            }
+                            .clicked()
+                        {
+                            self.feed_target_uid.clear();
+                            self.feed_profile = None;
                         }
                     });
                 });
@@ -1658,13 +1660,11 @@ impl crate::gui::ZaloGuiApp {
                         .color(pal.text_primary)
                         .strong(),
                     );
-                    if ui
-                        .add_enabled(
-                            !self.feed_loading_avatars,
-                            egui::Button::new(RichText::new("Làm mới").size(12.0)),
-                        )
-                        .clicked()
-                    {
+                    let mut refresh_avatars = false;
+                    ui.add_enabled_ui(!self.feed_loading_avatars, |ui| {
+                        refresh_avatars = btn_secondary(ui, "Làm mới", pal).clicked();
+                    });
+                    if refresh_avatars {
                         self.feed_loading_avatars = true;
                         if let Some(tx) = WORKER_TX.get() {
                             let _ = tx.send(WorkerCmd::FetchMySocialAvatars { page: 1, count: 20 });
@@ -1771,9 +1771,7 @@ impl crate::gui::ZaloGuiApp {
                     .collect::<Vec<_>>()
                     .join(" ");
                 ui.code(&hex_str);
-                if ui
-                    .button(format!("{} Sao chép Hex Packet", lucide::COPY))
-                    .clicked()
+                if btn_secondary(ui, format!("{} Sao chép Hex Packet", lucide::COPY), pal).clicked()
                 {
                     ui.ctx().copy_text(hex_str);
                     self.show_toast("Đã sao chép gói tin Command 50001 vào clipboard");

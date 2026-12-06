@@ -9,10 +9,6 @@ impl crate::gui::ZaloGuiApp {
         let Some((msg_id, file_name, text)) = self.doc_viewer.clone() else {
             return;
         };
-        if ctx.input(|i| i.key_pressed(Key::Escape)) {
-            self.doc_viewer = None;
-            return;
-        }
         let ext = file_name
             .rsplit('.')
             .next()
@@ -21,6 +17,7 @@ impl crate::gui::ZaloGuiApp {
         let is_sheet = crate::doc_preview::is_spreadsheet_ext(&ext);
         let search_id = egui::Id::new("doc_viewer_search").with(&msg_id);
         let sheet_id = egui::Id::new("doc_viewer_sheet").with(&msg_id);
+        let focus_id = egui::Id::new("doc_viewer_focus").with(&msg_id);
         let mut query = ctx
             .data(|d| d.get_temp::<String>(search_id))
             .unwrap_or_default();
@@ -31,25 +28,23 @@ impl crate::gui::ZaloGuiApp {
             active_sheet = active_sheet.min(s.len().saturating_sub(1));
         }
 
-        let mut open = true;
-        let mut close = false;
-        let title = format!("📄 {}", truncate_chars(&file_name, 52));
-        egui::Window::new(title)
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(true)
-            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
-            .default_width((ctx.screen_rect().width() * 0.72).clamp(420.0, 780.0))
-            .default_height((ctx.screen_rect().height() * 0.76).clamp(340.0, 680.0))
-            .frame(
-                egui::Frame::window(&ctx.style())
-                    .fill(pal.bg_elevated)
-                    .rounding(Rounding::same(14.0))
-                    .stroke(Stroke::new(1.2_f32, pal.primary))
-                    .inner_margin(Margin::symmetric(16.0, 12.0)),
-            )
-            .show(ctx, |ui| {
-                ui.horizontal(|ui| {
+        let mut copied_toast = false;
+        let title = truncate_chars(&file_name, 52).into_owned();
+        let out = show_modal(
+            ctx,
+            pal,
+            ModalConfig {
+                id: "doc_viewer_modal",
+                title: &title,
+                icon: Some(lucide::FILE_TEXT),
+                max_width: 780.0,
+                max_height: Some(680.0),
+                dismissible: true,
+                scrollable: false,
+                padding: Margin::symmetric(16.0, 14.0),
+            },
+            |ui, iw| {
+                ui.horizontal_wrapped(|ui| {
                     let meta = if let Some(ref s) = sheets {
                         let rows = s.get(active_sheet).map(|sh| sh.rows.len()).unwrap_or(0);
                         format!(
@@ -65,36 +60,59 @@ impl crate::gui::ZaloGuiApp {
                             text.chars().count()
                         )
                     };
-                    ui.label(RichText::new(meta).size(11.5).color(pal.text_muted));
+                    ui.label(RichText::new(meta).size(FONT_XS).color(pal.text_muted));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui
-                            .add(
-                                egui::Button::new(
-                                    RichText::new("Sao chép").size(12.5).color(pal.primary),
-                                )
-                                .min_size(Vec2::new(88.0, 28.0)),
-                            )
-                            .on_hover_cursor(CursorIcon::PointingHand)
-                            .clicked()
-                        {
+                        if btn_secondary(ui, format!("{} Sao chép", lucide::COPY), pal).clicked() {
                             ui.ctx().copy_text(text.clone());
-                            self.show_toast("Đã sao chép nội dung xem trước.");
+                            copied_toast = true;
                         }
                         if !query.is_empty()
-                            && ui
-                                .add(egui::Button::new(
-                                    RichText::new("✕").size(11.5).color(pal.text_muted),
-                                ))
-                                .on_hover_text("Xoá tìm kiếm")
-                                .clicked()
+                            && icon_button(
+                                ui,
+                                pal,
+                                lucide::X,
+                                IconBtnOpts {
+                                    size: Vec2::splat(ICON_BTN_SM),
+                                    rounding: RADIUS_SM,
+                                    icon_size: 12.5,
+                                    active: false,
+                                    danger: false,
+                                    tooltip: Some("Xoá tìm kiếm"),
+                                },
+                            )
+                            .clicked()
                         {
                             query.clear();
                         }
-                        ui.add(
-                            egui::TextEdit::singleline(&mut query)
-                                .hint_text("🔍 Tìm trong tài liệu…")
-                                .desired_width(185.0),
-                        );
+                        let sw = (iw * 0.42).clamp(110.0, 200.0);
+                        let sid = Id::new(("doc_viewer_input", &msg_id));
+                        styled_input_frame(pal, ui.memory(|m| m.has_focus(sid))).show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                let (sr, _) =
+                                    ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
+                                draw_lucide_icon(
+                                    ui.painter(),
+                                    sr.center(),
+                                    lucide::SEARCH,
+                                    12.5,
+                                    pal.text_muted,
+                                );
+                                let te = ui.add(
+                                    egui::TextEdit::singleline(&mut query)
+                                        .id(sid)
+                                        .frame(false)
+                                        .hint_text("Tìm trong tài liệu…")
+                                        .desired_width((sw - 34.0).max(80.0)),
+                                );
+                                if !ui
+                                    .ctx()
+                                    .data(|d| d.get_temp::<bool>(focus_id).unwrap_or(false))
+                                {
+                                    te.request_focus();
+                                    ui.ctx().data_mut(|d| d.insert_temp(focus_id, true));
+                                }
+                            });
+                        });
                     });
                 });
 
@@ -103,17 +121,7 @@ impl crate::gui::ZaloGuiApp {
                         ui.add_space(4.0);
                         ui.horizontal_wrapped(|ui| {
                             for (idx, sheet) in s.iter().enumerate() {
-                                let selected = idx == active_sheet;
-                                if ui
-                                    .selectable_label(
-                                        selected,
-                                        RichText::new(&sheet.name).size(12.0).color(if selected {
-                                            pal.primary
-                                        } else {
-                                            pal.text_secondary
-                                        }),
-                                    )
-                                    .clicked()
+                                if btn_pill_tab(ui, &sheet.name, idx == active_sheet, pal).clicked()
                                 {
                                     active_sheet = idx;
                                 }
@@ -123,7 +131,7 @@ impl crate::gui::ZaloGuiApp {
                 }
 
                 ui.add_space(6.0);
-                let body_max_h = (ui.available_height() - 42.0).max(160.0);
+                let body_max_h = (ui.available_height() - 8.0).max(120.0);
                 let q_lower = query.trim().to_ascii_lowercase();
 
                 if let Some(ref s) = sheets {
@@ -257,31 +265,18 @@ impl crate::gui::ZaloGuiApp {
                             }
                         });
                 }
+            },
+        );
 
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui
-                            .add(
-                                egui::Button::new(
-                                    RichText::new("Đóng").size(12.5).color(pal.text_secondary),
-                                )
-                                .min_size(Vec2::new(92.0, 30.0)),
-                            )
-                            .on_hover_cursor(CursorIcon::PointingHand)
-                            .clicked()
-                        {
-                            close = true;
-                        }
-                    });
-                });
-            });
-
+        if copied_toast {
+            self.show_toast("Đã sao chép nội dung xem trước.");
+        }
         ctx.data_mut(|d| {
             d.insert_temp(search_id, query);
             d.insert_temp(sheet_id, active_sheet);
         });
-        if !open || close {
+        if out.closed {
+            ctx.data_mut(|d| d.remove::<bool>(focus_id));
             self.doc_viewer = None;
         }
     }
@@ -307,7 +302,7 @@ impl crate::gui::ZaloGuiApp {
             return;
         };
 
-        if ctx.input(|i| i.key_pressed(Key::Escape)) {
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
             if let Some(ref hk) = viewer.hd_tex_key {
                 self.sticker_textures.remove(hk);
                 self.texture_lru.remove(hk);
@@ -531,25 +526,6 @@ impl crate::gui::ZaloGuiApp {
                     if bg_resp.clicked() {
                         should_close = true;
                     }
-                }
-
-                // Floating close button (top-right of the stage), always visible.
-                let close_r = Rect::from_center_size(
-                    Pos2::new(bg_rect.right() - 30.0, bg_rect.top() + 30.0),
-                    Vec2::splat(36.0),
-                );
-                let close_resp = ui
-                    .interact(close_r, Id::new("img_viewer_float_close"), Sense::click())
-                    .on_hover_cursor(CursorIcon::PointingHand)
-                    .on_hover_text("Đóng (Esc)");
-                painter.circle_filled(
-                    close_r.center(),
-                    18.0,
-                    Color32::from_black_alpha(if close_resp.hovered() { 200 } else { 130 }),
-                );
-                draw_lucide_icon(&painter, close_r.center(), lucide::X, 16.0, Color32::WHITE);
-                if close_resp.clicked() {
-                    should_close = true;
                 }
 
                 if gallery_len > 1 {
@@ -993,7 +969,7 @@ impl crate::gui::ZaloGuiApp {
             return;
         };
 
-        if ctx.input(|i| i.key_pressed(Key::Escape)) {
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
             self.video_player = None;
             return;
         }
@@ -1093,12 +1069,12 @@ impl crate::gui::ZaloGuiApp {
                         hint_pos,
                         egui::Align2::CENTER_CENTER,
                         if viewer.is_downloading {
-                            "⏳ Đang tải video…"
+                            format!("{} Đang tải video…", lucide::CLOCK)
                         } else {
-                            "▶ Bấm để phát video"
+                            format!("{} Bấm để phát video", lucide::PLAY)
                         },
-                        FontId::proportional(13.0),
-                        Color32::WHITE,
+                        FontId::proportional(FONT_MD),
+                        pal.media_overlay_fg,
                     );
 
                     if bg_resp.clicked() {
@@ -1124,11 +1100,11 @@ impl crate::gui::ZaloGuiApp {
                         video_rect.center(),
                         egui::Align2::CENTER_CENTER,
                         if viewer.is_downloading {
-                            "⏳ Đang tải video…"
+                            format!("{} Đang tải video…", lucide::CLOCK)
                         } else {
-                            "▶ Bấm để phát video"
+                            format!("{} Bấm để phát video", lucide::PLAY)
                         },
-                        FontId::proportional(14.0),
+                        FontId::proportional(FONT_BODY),
                         pal.text_primary,
                     );
                     if bg_resp.clicked() {
@@ -1137,7 +1113,7 @@ impl crate::gui::ZaloGuiApp {
                 }
             });
 
-        let controls_w = (stage_area_rect.width() - 48.0).clamp(320.0, 520.0);
+        let controls_w = (stage_area_rect.width() - 32.0).clamp(240.0, 520.0);
         let controls_h = 48.0_f32;
         let controls_pos = Pos2::new(
             stage_area_rect.center().x - controls_w * 0.5,
@@ -1149,79 +1125,75 @@ impl crate::gui::ZaloGuiApp {
             .fixed_pos(controls_pos)
             .show(ctx, |ui| {
                 egui::Frame::none()
-                    .fill(Color32::from_rgba_unmultiplied(26, 29, 36, 240))
+                    .fill(pal.media_overlay_bg)
                     .stroke(Stroke::new(1.0_f32, pal.border))
                     .rounding(Rounding::same(24.0))
                     .inner_margin(Margin::symmetric(14.0, 6.0))
                     .show(ui, |ui| {
-                        ui.set_min_size(Vec2::new(controls_w - 28.0, controls_h - 12.0));
-                        ui.set_max_size(Vec2::new(controls_w - 28.0, controls_h - 12.0));
+                        ui.set_min_size(Vec2::new(
+                            (controls_w - 28.0).max(160.0),
+                            controls_h - 12.0,
+                        ));
+                        ui.set_max_size(Vec2::new(
+                            (controls_w - 28.0).max(160.0),
+                            controls_h - 12.0,
+                        ));
                         ui.horizontal_centered(|ui| {
                             let play_label = if viewer.is_downloading {
-                                "⏳ Đang tải video…"
+                                format!("{} Đang tải…", lucide::CLOCK)
                             } else {
-                                "▶  Phát video"
+                                format!("{} Phát video", lucide::PLAY)
                             };
-                            let play_btn = egui::Button::new(
-                                RichText::new(play_label)
-                                    .size(13.0)
-                                    .color(pal.primary_fg)
-                                    .strong(),
-                            )
+                            let play_btn = egui::Button::new(semibold_text(
+                                play_label,
+                                FONT_MD,
+                                pal.primary_fg,
+                            ))
                             .fill(pal.primary)
-                            .stroke(Stroke::new(1.0_f32, pal.primary_hover))
+                            .stroke(Stroke::NONE)
                             .rounding(Rounding::same(16.0))
-                            .min_size(Vec2::new(130.0, 32.0));
+                            .min_size(Vec2::new(112.0, 32.0));
                             if ui
                                 .add(play_btn)
                                 .on_hover_cursor(CursorIcon::PointingHand)
                                 .on_hover_text(
-                                    "Phát video đầy đủ âm thanh và hình ảnh (Windows Media Player)",
+                                    "Phát video đầy đủ âm thanh và hình ảnh (trình phát mặc định)",
                                 )
                                 .clicked()
                             {
                                 trigger_play = true;
                             }
 
-                            ui.add_space(8.0);
-
-                            let status_text = if viewer.is_downloaded {
-                                "✅ Đã tải về bộ nhớ đệm"
-                            } else {
-                                "⏳ Đang kết nối máy chủ…"
-                            };
-                            ui.label(RichText::new(status_text).size(12.0).color(pal.text_muted));
+                            if controls_w >= 400.0 {
+                                ui.add_space(8.0);
+                                let status_text = if viewer.is_downloaded {
+                                    format!("{} Đã tải về bộ nhớ đệm", lucide::CHECK_CIRCLE)
+                                } else {
+                                    format!("{} Đang kết nối máy chủ…", lucide::CLOCK)
+                                };
+                                ui.label(
+                                    RichText::new(status_text)
+                                        .size(FONT_SM)
+                                        .color(pal.media_overlay_muted),
+                                );
+                            }
 
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 ui.spacing_mut().item_spacing.x = 6.0;
-
-                                // Close button [Esc]
-                                let close_dock_btn = egui::Button::new(
-                                    RichText::new("✕ Đóng").size(11.8).color(pal.text_secondary),
-                                )
-                                .fill(pal.bg_elevated)
-                                .stroke(Stroke::new(1.0_f32, pal.border))
-                                .rounding(Rounding::same(14.0))
-                                .min_size(Vec2::new(64.0, 28.0));
-                                if ui
-                                    .add(close_dock_btn)
-                                    .on_hover_cursor(CursorIcon::PointingHand)
-                                    .on_hover_text("Đóng xem video (Esc)")
-                                    .clicked()
-                                {
-                                    should_close = true;
-                                }
 
                                 let os_btn = egui::Button::new(
                                     RichText::new(format!(
                                         "{} Mở trình phát máy",
                                         lucide::EXTERNAL_LINK
                                     ))
-                                    .size(11.8)
-                                    .color(pal.text_primary),
+                                    .size(FONT_SM)
+                                    .color(pal.media_overlay_fg),
                                 )
-                                .fill(pal.bg_elevated)
-                                .stroke(Stroke::new(1.0_f32, pal.border))
+                                .fill(Color32::from_rgba_unmultiplied(255, 255, 255, 20))
+                                .stroke(Stroke::new(
+                                    1.0_f32,
+                                    Color32::from_rgba_unmultiplied(255, 255, 255, 45),
+                                ))
                                 .rounding(Rounding::same(14.0))
                                 .min_size(Vec2::new(130.0, 28.0));
                                 if ui
@@ -1346,13 +1318,13 @@ impl crate::gui::ZaloGuiApp {
                                 }
 
                                 let save_btn = egui::Button::new(
-                                    RichText::new("📥 Lưu về máy")
-                                        .size(11.8)
+                                    RichText::new(format!("{} Lưu về máy", lucide::DOWNLOAD))
+                                        .size(FONT_SM)
                                         .color(pal.text_primary),
                                 )
                                 .fill(pal.bg_elevated)
                                 .stroke(Stroke::new(1.0_f32, pal.border))
-                                .rounding(Rounding::same(6.0))
+                                .rounding(Rounding::same(RADIUS_SM))
                                 .min_size(Vec2::new(88.0, 28.0));
                                 if ui
                                     .add(save_btn)
@@ -1474,24 +1446,15 @@ impl crate::gui::ZaloGuiApp {
             .fixed_pos(pos)
             .show(ctx, |ui| {
                 egui::Frame::none()
-                    .fill(if pal.is_dark {
-                        Color32::from_rgba_unmultiplied(33, 37, 43, 248)
-                    } else {
-                        Color32::from_rgba_unmultiplied(255, 255, 255, 250)
-                    })
+                    .fill(pal.bg_elevated)
                     .stroke(Stroke::new(1.0_f32, pal.border))
                     .rounding(Rounding {
-                        nw: 12.0,
-                        ne: 12.0,
+                        nw: RADIUS_LG,
+                        ne: RADIUS_LG,
                         sw: 0.0,
                         se: 0.0,
                     })
-                    .shadow(egui::epaint::Shadow {
-                        offset: Vec2::new(0.0, -3.0),
-                        blur: 12.0,
-                        spread: 0.0,
-                        color: Color32::from_black_alpha(if pal.is_dark { 85 } else { 24 }),
-                    })
+                    .shadow(pal.popover_shadow())
                     .inner_margin(Margin::symmetric(14.0, 8.0))
                     .show(ui, |ui| {
                         let inner_w = (strip_w - 28.0).max(160.0);
@@ -1535,11 +1498,20 @@ impl crate::gui::ZaloGuiApp {
                                 ui.label(RichText::new(sub).size(11.3).color(pal.text_secondary));
                             });
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if ui
-                                    .small_button(lucide::X)
-                                    .on_hover_cursor(CursorIcon::PointingHand)
-                                    .on_hover_text("Ẩn xem trước liên kết")
-                                    .clicked()
+                                if icon_button(
+                                    ui,
+                                    pal,
+                                    lucide::X,
+                                    IconBtnOpts {
+                                        size: Vec2::splat(24.0),
+                                        rounding: RADIUS_SM,
+                                        icon_size: 13.0,
+                                        active: false,
+                                        danger: false,
+                                        tooltip: Some("Ẩn xem trước liên kết"),
+                                    },
+                                )
+                                .clicked()
                                 {
                                     dismiss_clicked = true;
                                 }

@@ -154,31 +154,21 @@ pub(super) fn render_poll_card(
         egui::Frame::none()
             .fill(pal.bg_elevated)
             .stroke(Stroke::new(1.0_f32, pal.border))
-            .rounding(Rounding::same(12.0))
-            .inner_margin(Margin::same(12.0))
+            .rounding(Rounding::same(RADIUS_LG))
+            .inner_margin(Margin::same(SPACE_MD))
             .show(ui, |ui| {
                 let inner_w = card_w - 24.0;
                 ui.set_width(inner_w);
                 ui.vertical(|ui| {
-                    ui.label(
-                        RichText::new("BÌNH CHỌN")
-                            .size(10.5)
-                            .strong()
-                            .color(pal.text_muted),
-                    );
+                    ui.label(semibold_text("BÌNH CHỌN", FONT_XS, pal.text_muted));
                     let detail = state.and_then(|s| s.detail.as_ref());
                     let question = detail
                         .map(|d| d.question.as_str())
                         .filter(|q| !q.trim().is_empty())
                         .unwrap_or(question_hint);
                     ui.add(
-                        egui::Label::new(
-                            RichText::new(question.trim())
-                                .size(14.5)
-                                .strong()
-                                .color(pal.text_primary),
-                        )
-                        .wrap(),
+                        egui::Label::new(semibold_text(question.trim(), FONT_H3, pal.text_primary))
+                            .wrap(),
                     );
                     match (state, detail) {
                         (_, Some(d)) => {
@@ -213,11 +203,7 @@ pub(super) fn render_poll_card(
                                 )
                                 .wrap(),
                             );
-                            if ui
-                                .button("Thử lại")
-                                .on_hover_cursor(CursorIcon::PointingHand)
-                                .clicked()
-                            {
+                            if btn_secondary(ui, "Thử lại", pal).clicked() {
                                 action = Some(PollCardAction::Fetch);
                             }
                         }
@@ -271,8 +257,24 @@ fn render_poll_body(
 
     for opt in &d.options {
         let selected = selection.contains(&opt.id);
+        let count_text = if hidden {
+            String::new()
+        } else {
+            opt.votes.to_string()
+        };
+        let count_w = if count_text.is_empty() { 0.0 } else { 34.0 };
+        let est_text_w = (inner_w - 42.0 - count_w).max(20.0);
+        let galley = ui.fonts(|f| {
+            f.layout(
+                opt.content.clone(),
+                FontId::proportional(FONT_MD),
+                pal.text_primary,
+                est_text_w,
+            )
+        });
+        let row_h = (galley.size().y + 14.0).max(ROW_H);
         let (rect, resp) = ui.allocate_exact_size(
-            Vec2::new(inner_w, ROW_H),
+            Vec2::new(inner_w, row_h),
             if can_click {
                 Sense::click()
             } else {
@@ -280,7 +282,7 @@ fn render_poll_body(
             },
         );
         let painter = ui.painter_at(rect);
-        let rounding = Rounding::same(8.0);
+        let rounding = Rounding::same(RADIUS_MD);
         painter.rect_filled(rect, rounding, pal.bg_input_track);
         if !hidden && opt.votes > 0 {
             let frac = opt.votes as f32 / max_votes as f32;
@@ -306,26 +308,8 @@ fn render_poll_body(
         } else {
             painter.rect_stroke(mark_rect, mark_round, Stroke::new(1.4_f32, pal.text_muted));
         }
-        let count_text = if hidden {
-            String::new()
-        } else {
-            opt.votes.to_string()
-        };
-        let count_w = if count_text.is_empty() { 0.0 } else { 34.0 };
         let text_left = rect.left() + 32.0;
-        let text_w = (rect.right() - 10.0 - count_w - text_left).max(20.0);
-        let galley = ui.fonts(|f| {
-            f.layout(
-                opt.content.clone(),
-                FontId::proportional(13.0),
-                pal.text_primary,
-                text_w,
-            )
-        });
-        let text_pos = Pos2::new(
-            text_left,
-            rect.center().y - galley.size().y.min(ROW_H) * 0.5,
-        );
+        let text_pos = Pos2::new(text_left, rect.center().y - galley.size().y * 0.5);
         painter.galley(text_pos, galley, pal.text_primary);
         if !count_text.is_empty() {
             painter.text(
@@ -398,26 +382,33 @@ fn render_poll_body(
             } else {
                 "Đổi lựa chọn"
             };
-            let btn =
-                egui::Button::new(RichText::new(label).size(12.5).strong().color(if changed {
+            let btn = egui::Button::new(semibold_text(
+                label,
+                FONT_SM,
+                if changed {
                     pal.primary_fg
                 } else {
                     pal.text_muted
-                }))
-                .fill(if changed {
-                    pal.primary
-                } else {
-                    pal.bg_input_track
-                })
-                .rounding(Rounding::same(8.0));
+                },
+            ))
+            .fill(if changed {
+                pal.primary
+            } else {
+                pal.bg_input_track
+            })
+            .rounding(Rounding::same(RADIUS_MD));
             if ui
                 .add_enabled(changed, btn)
-                .on_hover_cursor(CursorIcon::PointingHand)
+                .on_hover_cursor(if changed {
+                    CursorIcon::PointingHand
+                } else {
+                    CursorIcon::Default
+                })
                 .clicked()
             {
                 action = Some(PollCardAction::Submit(selection.clone()));
             }
-            if st.draft.is_some() && changed && ui.small_button("Hủy").clicked() {
+            if st.draft.is_some() && changed && btn_secondary(ui, "Huỷ", pal).clicked() {
                 action = Some(PollCardAction::CancelDraft);
             }
         });
