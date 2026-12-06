@@ -30,7 +30,7 @@ const TAG: &str = "reqqr";
 ///
 /// With `self_g = 0` the server renders the image itself and answers `base64_qr`
 /// with a 22 KB PNG instead of `qr_cnt`; the encoded payload is the same URL.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct QrLogin {
     /// `zaloqr:v2_…` — the token inside the QR.
     pub token_id: String,
@@ -46,6 +46,18 @@ pub struct QrLogin {
     pub qr_timeout: u64,
     /// How many times the client may re-poll.
     pub qr_retry: u32,
+}
+
+impl std::fmt::Debug for QrLogin {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("QrLogin")
+            .field("token_id", &"[REDACTED]")
+            .field("qr_payload", &"[REDACTED]")
+            .field("has_base64_png", &self.base64_png.is_some())
+            .field("qr_timeout", &self.qr_timeout)
+            .field("qr_retry", &self.qr_retry)
+            .finish()
+    }
 }
 
 impl QrLogin {
@@ -149,10 +161,17 @@ pub async fn request_qr(s: &Session, language: &str) -> Result<QrLogin> {
 
     let (status, text, _) = get_raw(s, &url).await?;
     if status != 200 {
-        bail!("reqqr: HTTP {status}: {}", crate::session::truncate(&text, 200));
+        bail!(
+            "reqqr: HTTP {status}: {}",
+            crate::session::truncate(&text, 200)
+        );
     }
-    let v: Value = serde_json::from_str(&text)
-        .map_err(|e| anyhow::anyhow!("reqqr: không phải JSON ({e}): {}", crate::session::truncate(&text, 200)))?;
+    let v: Value = serde_json::from_str(&text).map_err(|e| {
+        anyhow::anyhow!(
+            "reqqr: không phải JSON ({e}): {}",
+            crate::session::truncate(&text, 200)
+        )
+    })?;
     let code = v.get("error_code").and_then(Value::as_i64).unwrap_or(0);
     if code != 0 {
         let msg = v.get("error_message").and_then(Value::as_str).unwrap_or("");
@@ -162,7 +181,7 @@ pub async fn request_qr(s: &Session, language: &str) -> Result<QrLogin> {
                 .and_then(|d| d.get("time_left"))
                 .and_then(Value::as_u64)
                 .unwrap_or(45_000);
-            let secs = ((time_left_ms + 999) / 1000).max(1);
+            let secs = time_left_ms.div_ceil(1000).max(1);
             bail!("reqqr: server error 18012 (chờ {secs}s): Quá nhiều yêu cầu tạo mã QR, vui lòng đợi {secs} giây rồi thử lại");
         }
         bail!("reqqr: server error {code}: {msg}");
@@ -252,7 +271,10 @@ pub async fn wait_for_scan(s: &Session, q: &QrLogin) -> Result<Value> {
                 }
                 tokio::time::sleep(Duration::from_millis(800)).await;
             }
-            other => bail!("waiting scan: HTTP {other}: {}", crate::session::truncate(&text, 200)),
+            other => bail!(
+                "waiting scan: HTTP {other}: {}",
+                crate::session::truncate(&text, 200)
+            ),
         }
     }
 }
@@ -277,11 +299,18 @@ pub async fn confirm(s: &Session, q: &QrLogin) -> Result<Value> {
             continue;
         }
         if status != 200 {
-            bail!("pc-status: HTTP {status}: {}", crate::session::truncate(&text, 200));
+            bail!(
+                "pc-status: HTTP {status}: {}",
+                crate::session::truncate(&text, 200)
+            );
         }
 
-        let mut v: Value = serde_json::from_str(&text)
-            .map_err(|e| anyhow::anyhow!("pc-status: không phải JSON ({e}): {}", crate::session::truncate(&text, 200)))?;
+        let mut v: Value = serde_json::from_str(&text).map_err(|e| {
+            anyhow::anyhow!(
+                "pc-status: không phải JSON ({e}): {}",
+                crate::session::truncate(&text, 200)
+            )
+        })?;
         let code = v.get("error_code").and_then(Value::as_i64).unwrap_or(0);
         if code == 0 {
             if let Some(sek) = cookie_sek {
@@ -345,7 +374,8 @@ pub async fn login_via_qr(s: &mut Session, language: &str) -> Result<Value> {
             println!("✓ Đã lưu phiên vào session.json (tự động khôi phục cho các lần chạy sau)");
         }
     } else {
-        bail!("getLoginInfo không trả về data: {info}");
+        let code = info.get("error_code").and_then(Value::as_i64).unwrap_or(-1);
+        bail!("getLoginInfo không trả về data (error_code={code})");
     }
 
     Ok(resp)
@@ -358,12 +388,21 @@ pub fn extract_zpw_sek(v: &Value) -> Option<String> {
                 return Some(s.to_string());
             }
         }
-        if let Some(s) = v.get("data").and_then(|d| d.get(key)).and_then(Value::as_str) {
+        if let Some(s) = v
+            .get("data")
+            .and_then(|d| d.get(key))
+            .and_then(Value::as_str)
+        {
             if !s.is_empty() && s != "EXPIRED" {
                 return Some(s.to_string());
             }
         }
-        if let Some(s) = v.get("data").and_then(|d| d.get("account")).and_then(|a| a.get(key)).and_then(Value::as_str) {
+        if let Some(s) = v
+            .get("data")
+            .and_then(|d| d.get("account"))
+            .and_then(|a| a.get(key))
+            .and_then(Value::as_str)
+        {
             if !s.is_empty() && s != "EXPIRED" {
                 return Some(s.to_string());
             }
@@ -395,7 +434,10 @@ async fn get_raw(s: &Session, url: &str) -> Result<(u16, String, Option<String>)
         eprintln!("→ GET {}", crate::session::redact_url(url));
         eprintln!("← {status} {}", crate::session::truncate(&text, 200));
         if let Some(ref k) = sek {
-            eprintln!("  Captured zpw_sek cookie: {}", crate::session::redact_secret(k));
+            eprintln!(
+                "  Captured zpw_sek cookie: {}",
+                crate::session::redact_secret(k)
+            );
         }
     }
     Ok((status, text, sek))

@@ -32,6 +32,7 @@ fn letters(s: &str) -> Vec<Vec<Event>> {
         .collect()
 }
 
+#[allow(dead_code)]
 fn backspace() -> Event {
     Event::Key {
         key: Key::Backspace,

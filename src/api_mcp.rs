@@ -207,26 +207,37 @@ pub async fn handle_mcp_request_bound(
                     let (uin, effective_db) = resolve_session_context(session, db_path).await;
                     match effective_db {
                         Some(ref db) => {
-                            let threads = load_account_threads(&uin, db, 20);
+                            let mut threads = load_account_threads(&uin, db, 20);
+                            if let Some(ref want) = bound {
+                                threads.retain(|t| t.id == *want);
+                            }
                             serde_json::to_string_pretty(&threads).unwrap_or_else(|_| "[]".into())
                         }
                         None => "[]".into(),
                     }
                 }
                 "zalo://scheduled" => {
-                    let (_, effective_db) = resolve_session_context(session, db_path).await;
-                    match effective_db {
-                        Some(ref db) => {
-                            let list =
-                                scheduler::list_pending_scheduled(db, None).unwrap_or_default();
-                            serde_json::to_string_pretty(&list).unwrap_or_else(|_| "[]".into())
+                    if bound.is_some() {
+                        json!({ "error": "wrong_thread: resource 'zalo://scheduled' disabled in bound mode" }).to_string()
+                    } else {
+                        let (_, effective_db) = resolve_session_context(session, db_path).await;
+                        match effective_db {
+                            Some(ref db) => {
+                                let list =
+                                    scheduler::list_pending_scheduled(db, None).unwrap_or_default();
+                                serde_json::to_string_pretty(&list).unwrap_or_else(|_| "[]".into())
+                            }
+                            None => "[]".into(),
                         }
-                        None => "[]".into(),
                     }
                 }
                 "zalo://autoreply" => {
-                    let rules = load_autoreply_rules();
-                    serde_json::to_string_pretty(&rules).unwrap_or_else(|_| "[]".into())
+                    if bound.is_some() {
+                        json!({ "error": "wrong_thread: resource 'zalo://autoreply' disabled in bound mode" }).to_string()
+                    } else {
+                        let rules = load_autoreply_rules();
+                        serde_json::to_string_pretty(&rules).unwrap_or_else(|_| "[]".into())
+                    }
                 }
                 _ => json!({ "error": format!("Unknown resource URI: {uri}") }).to_string(),
             };
@@ -348,7 +359,10 @@ pub async fn handle_mcp_request_bound(
         })),
         "tools/call" => {
             let name = params.get("name").and_then(Value::as_str).unwrap_or("");
-            let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
+            let args = params
+                .get("arguments")
+                .cloned()
+                .unwrap_or_else(|| json!({}));
             let (is_err, payload) = execute_tool_call(session, name, &args, db_path, bound).await;
             Some(json!({
                 "jsonrpc": "2.0",
@@ -413,17 +427,19 @@ async fn execute_tool_call(
                 (logged_in, uin, display_name)
             };
             let effective_db = resolve_db_for_uin(&uin, db_path);
-            let (thread_count, scheduled_count) = match effective_db.as_deref() {
-                Some(db) => {
-                    let tc = MessageStore::open(db)
+            let (thread_count, scheduled_count) = match effective_db {
+                Some(db) => tokio::task::spawn_blocking(move || {
+                    let tc = MessageStore::open(&db)
                         .and_then(|st| st.all_threads())
                         .map(|v| v.len())
                         .unwrap_or(0);
-                    let sc = scheduler::list_pending_scheduled(db, None)
+                    let sc = scheduler::list_pending_scheduled(&db, None)
                         .map(|v| v.len())
                         .unwrap_or(0);
                     (tc, sc)
-                }
+                })
+                .await
+                .unwrap_or((0, 0)),
                 None => (0, 0),
             };
             (
@@ -450,7 +466,10 @@ async fn execute_tool_call(
             let Some(effective_db) = effective_db else {
                 return (false, json!({ "threads": [] }));
             };
-            let threads = load_account_threads(&uin, &effective_db, 5);
+            let mut threads = load_account_threads(&uin, &effective_db, 5);
+            if let Some(ref want) = bound {
+                threads.retain(|t| t.id == *want);
+            }
             let items: Vec<Value> = threads
                 .into_iter()
                 .take(limit)
@@ -468,11 +487,18 @@ async fn execute_tool_call(
             (false, json!({ "threads": items }))
         }
         "zalo_get_messages" => {
-            if let Some(reject) = check_thread_bound(bound, "zalo_get_messages", args.get("thread_id").and_then(Value::as_str)) {
+            if let Some(reject) = check_thread_bound(
+                bound,
+                "zalo_get_messages",
+                args.get("thread_id").and_then(Value::as_str),
+            ) {
                 return reject;
             }
             let Some(tid) = args.get("thread_id").and_then(Value::as_str) else {
-                return (true, json!({ "error": "Missing required argument: thread_id" }));
+                return (
+                    true,
+                    json!({ "error": "Missing required argument: thread_id" }),
+                );
             };
             let limit = args
                 .get("limit")
@@ -513,7 +539,11 @@ async fn execute_tool_call(
             }
         }
         "zalo_send_message" => {
-            if let Some(reject) = check_thread_bound(bound, "zalo_send_message", args.get("to_id").and_then(Value::as_str)) {
+            if let Some(reject) = check_thread_bound(
+                bound,
+                "zalo_send_message",
+                args.get("to_id").and_then(Value::as_str),
+            ) {
                 return reject;
             }
             let Some(to_id) = args.get("to_id").and_then(Value::as_str) else {
@@ -522,7 +552,10 @@ async fn execute_tool_call(
             let Some(text) = args.get("text").and_then(Value::as_str) else {
                 return (true, json!({ "error": "Missing required argument: text" }));
             };
-            let is_group = args.get("is_group").and_then(Value::as_bool).unwrap_or(false);
+            let is_group = args
+                .get("is_group")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
             let s = session.lock().await.clone();
             let res = if is_group {
                 chat::send_group_message(&s, to_id, text).await
@@ -530,12 +563,19 @@ async fn execute_tool_call(
                 chat::send_message(&s, to_id, text).await
             };
             match res {
-                Ok(resp) => (false, json!({ "ok": true, "to_id": to_id, "response": resp })),
+                Ok(resp) => (
+                    false,
+                    json!({ "ok": true, "to_id": to_id, "response": resp }),
+                ),
                 Err(e) => (true, json!({ "error": e.to_string() })),
             }
         }
         "zalo_schedule_message" => {
-            if let Some(reject) = check_thread_bound(bound, "zalo_schedule_message", args.get("to_id").and_then(Value::as_str)) {
+            if let Some(reject) = check_thread_bound(
+                bound,
+                "zalo_schedule_message",
+                args.get("to_id").and_then(Value::as_str),
+            ) {
                 return reject;
             }
             let Some(to_id) = args.get("to_id").and_then(Value::as_str) else {
@@ -551,7 +591,10 @@ async fn execute_tool_call(
                 .get("thread_name")
                 .and_then(Value::as_str)
                 .unwrap_or(to_id);
-            let is_group = args.get("is_group").and_then(Value::as_bool).unwrap_or(false);
+            let is_group = args
+                .get("is_group")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
             let now_ts = crate::login::unix_now();
             let deliver_at = match when.parse::<i64>() {
                 Ok(ts) if ts > now_ts => ts,
@@ -579,12 +622,18 @@ async fn execute_tool_call(
         }
         "zalo_privacy" => {
             let Some(tid) = args.get("thread_id").and_then(Value::as_str) else {
-                return (true, json!({ "error": "Missing required argument: thread_id" }));
+                return (
+                    true,
+                    json!({ "error": "Missing required argument: thread_id" }),
+                );
             };
             if let Some(reject) = check_thread_bound(bound, "zalo_privacy", Some(tid)) {
                 return reject;
             }
-            let action = args.get("action").and_then(Value::as_str).unwrap_or("status");
+            let action = args
+                .get("action")
+                .and_then(Value::as_str)
+                .unwrap_or("status");
             let (_, effective_db) = resolve_session_context(session, db_path).await;
             let Some(effective_db) = effective_db else {
                 return (true, json!({ "error": "Chưa đăng nhập phiên Zalo" }));
@@ -595,15 +644,26 @@ async fn execute_tool_call(
                         let val = if action == "on" { "true" } else { "false" };
                         match st.thread_kv_set(tid, crate::thread_script::PRIVACY_KEY, val) {
                             Ok(()) => {
-                                let _ = st.push_script_log(tid, "privacy", "info", &format!("MCP set llm_read_attachments={val}"));
-                                (false, json!({ "thread_id": tid, "llm_read_attachments": action == "on" }))
+                                let _ = st.push_script_log(
+                                    tid,
+                                    "privacy",
+                                    "info",
+                                    &format!("MCP set llm_read_attachments={val}"),
+                                );
+                                (
+                                    false,
+                                    json!({ "thread_id": tid, "llm_read_attachments": action == "on" }),
+                                )
                             }
                             Err(e) => (true, json!({ "error": e.to_string() })),
                         }
                     }
                     _ => {
                         let on = crate::thread_script::privacy_allowed(&st, tid);
-                        (false, json!({ "thread_id": tid, "llm_read_attachments": on }))
+                        (
+                            false,
+                            json!({ "thread_id": tid, "llm_read_attachments": on }),
+                        )
                     }
                 },
                 Err(e) => (true, json!({ "error": e.to_string() })),
@@ -619,10 +679,7 @@ async fn execute_tool_call(
                     json!({ "error": "wrong_thread: autoreply is global-only (run unbound --mcp)" }),
                 );
             }
-            let action = args
-                .get("action")
-                .and_then(Value::as_str)
-                .unwrap_or("list");
+            let action = args.get("action").and_then(Value::as_str).unwrap_or("list");
             let mut rules = load_autoreply_rules();
             match action {
                 "list" => (false, json!({ "rules": rules })),
@@ -667,7 +724,10 @@ async fn execute_tool_call(
                     }
                     (false, json!({ "ok": true, "rules": rules }))
                 }
-                _ => (true, json!({ "error": format!("Unsupported action: {action}") })),
+                _ => (
+                    true,
+                    json!({ "error": format!("Unsupported action: {action}") }),
+                ),
             }
         }
         _ => (true, json!({ "error": format!("Unknown tool: {name}") })),
@@ -685,14 +745,22 @@ pub async fn run_mcp_stdio_server_bound(
     db_path: &str,
     bound: BoundThread,
 ) -> Result<()> {
-    use std::io::{BufRead, Write};
-    let stdin = std::io::stdin();
+    let (line_tx, mut line_rx) = tokio::sync::mpsc::unbounded_channel::<Result<String>>();
+    std::thread::spawn(move || {
+        use std::io::BufRead;
+        let stdin = std::io::stdin();
+        for line_res in stdin.lock().lines() {
+            if line_tx.send(line_res.map_err(anyhow::Error::from)).is_err() {
+                break;
+            }
+        }
+    });
     let mut stdout = std::io::stdout();
     if let Some(ref tid) = bound {
         eprintln!("🔒 MCP bound to thread: {tid}");
     }
 
-    for line_res in stdin.lock().lines() {
+    while let Some(line_res) = line_rx.recv().await {
         let line = line_res?;
         let trimmed = line.trim();
         if trimmed.is_empty() {
@@ -710,6 +778,7 @@ pub async fn run_mcp_stdio_server_bound(
             })),
         };
         if let Some(r) = resp {
+            use std::io::Write;
             let mut out = serde_json::to_string(&r)?;
             out.push('\n');
             stdout.write_all(out.as_bytes())?;
@@ -741,7 +810,8 @@ pub async fn handle_rest_request(
 
     match (method, path) {
         ("GET", "/api/v1/status") | ("GET", "/health") => {
-            let (_, val) = execute_tool_call(session, "zalo_status", &json!({}), db_path, &None).await;
+            let (_, val) =
+                execute_tool_call(session, "zalo_status", &json!({}), db_path, &None).await;
             (200, val)
         }
         ("GET", "/api/v1/threads") => {
@@ -808,8 +878,14 @@ pub async fn handle_rest_request(
                     normalized["when"] = json!(ts.to_string());
                 }
             }
-            let (err, val) =
-                execute_tool_call(session, "zalo_schedule_message", &normalized, db_path, &None).await;
+            let (err, val) = execute_tool_call(
+                session,
+                "zalo_schedule_message",
+                &normalized,
+                db_path,
+                &None,
+            )
+            .await;
             (if err { 400 } else { 200 }, val)
         }
         ("GET", "/api/v1/scheduled") => {
@@ -830,14 +906,19 @@ pub async fn handle_rest_request(
             };
             let (_, effective_db) = resolve_session_context(session, db_path).await;
             let Some(effective_db) = effective_db else {
-                return (400, json!({ "ok": false, "error": "Chưa đăng nhập phiên Zalo" }));
+                return (
+                    400,
+                    json!({ "ok": false, "error": "Chưa đăng nhập phiên Zalo" }),
+                );
             };
             match scheduler::cancel_scheduled_message(&effective_db, id) {
                 Ok(cancelled) => (200, json!({ "ok": true, "cancelled": cancelled })),
                 Err(e) => (500, json!({ "ok": false, "error": e.to_string() })),
             }
         }
-        ("GET", "/api/v1/autoreply") => (200, json!({ "ok": true, "rules": load_autoreply_rules() })),
+        ("GET", "/api/v1/autoreply") => {
+            (200, json!({ "ok": true, "rules": load_autoreply_rules() }))
+        }
         ("POST", "/api/v1/autoreply") => {
             let payload: Value = serde_json::from_str(body).unwrap_or_else(|_| json!({}));
             if let Some(arr) = payload.get("rules").and_then(Value::as_array) {
@@ -850,8 +931,14 @@ pub async fn handle_rest_request(
                     Err(e) => (500, json!({ "ok": false, "error": e.to_string() })),
                 }
             } else {
-                let (err, val) =
-                    execute_tool_call(session, "zalo_configure_autoreply", &payload, db_path, &None).await;
+                let (err, val) = execute_tool_call(
+                    session,
+                    "zalo_configure_autoreply",
+                    &payload,
+                    db_path,
+                    &None,
+                )
+                .await;
                 (if err { 400 } else { 200 }, val)
             }
         }
@@ -915,6 +1002,84 @@ pub async fn handle_rest_request(
     }
 }
 
+/// Check that an incoming HTTP Host header matches loopback only.
+fn is_loopback_host_header(head: &str) -> bool {
+    let mut saw_host = false;
+    for line in head.lines() {
+        if let Some((name, value)) = line.split_once(':') {
+            if name.eq_ignore_ascii_case("host") {
+                saw_host = true;
+                let h = value.trim().to_ascii_lowercase();
+                let bare = h
+                    .strip_prefix("[::1]")
+                    .map(|_| "::1")
+                    .unwrap_or_else(|| h.split(':').next().unwrap_or(""));
+                if !matches!(bare, "127.0.0.1" | "localhost" | "::1") {
+                    return false;
+                }
+            }
+        }
+    }
+    saw_host
+}
+
+async fn read_http_request_bounded(
+    stream: &mut tokio::net::TcpStream,
+    max_head: usize,
+    max_body: usize,
+) -> Option<(String, String)> {
+    let mut buf = Vec::with_capacity(4096);
+    let mut tmp = [0u8; 4096];
+    let head_end = loop {
+        if buf.len() > max_head {
+            return None;
+        }
+        let n = tokio::time::timeout(std::time::Duration::from_secs(10), stream.read(&mut tmp))
+            .await
+            .ok()?
+            .ok()?;
+        if n == 0 {
+            return None;
+        }
+        buf.extend_from_slice(&tmp[..n]);
+        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            break pos;
+        }
+    };
+    let head = String::from_utf8_lossy(&buf[..head_end]).to_string();
+    let content_len: usize = head
+        .lines()
+        .find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            if name.eq_ignore_ascii_case("content-length") {
+                value.trim().parse::<usize>().ok()
+            } else {
+                None
+            }
+        })
+        .unwrap_or(0);
+    if content_len > max_body {
+        return None;
+    }
+    let body_start = head_end + 4;
+    while buf.len().saturating_sub(body_start) < content_len {
+        let n = tokio::time::timeout(std::time::Duration::from_secs(10), stream.read(&mut tmp))
+            .await
+            .ok()?
+            .ok()?;
+        if n == 0 {
+            return None;
+        }
+        buf.extend_from_slice(&tmp[..n]);
+        if buf.len().saturating_sub(body_start) > max_body {
+            return None;
+        }
+    }
+    let end = (body_start + content_len).min(buf.len());
+    let body = String::from_utf8_lossy(&buf[body_start..end]).to_string();
+    Some((head, body))
+}
+
 /// Spawn the local HTTP REST & MCP server on `127.0.0.1:<port>`.
 pub async fn run_local_http_server(
     session: Arc<Mutex<Session>>,
@@ -927,22 +1092,38 @@ pub async fn run_local_http_server(
         .ok_or_else(|| anyhow::anyhow!("Cần đặt CTDOZLITE_API_TOKEN để bật REST/MCP HTTP"))?;
     let bind_addr = format!("127.0.0.1:{port}");
     let listener = TcpListener::bind(&bind_addr).await?;
+    let conn_limit = Arc::new(tokio::sync::Semaphore::new(32));
 
     loop {
         let (mut stream, _) = listener.accept().await?;
+        let Ok(permit) = conn_limit.clone().try_acquire_owned() else {
+            drop(stream);
+            continue;
+        };
         let sess = session.clone();
         let db = db_path.clone();
         let tok = expected_token.clone();
         tokio::spawn(async move {
-            let mut buf = vec![0u8; 65536];
-            let Ok(n) = stream.read(&mut buf).await else {
+            let _permit = permit;
+            let Some((head, body_part)) =
+                read_http_request_bounded(&mut stream, 32 * 1024, 1024 * 1024).await
+            else {
                 return;
             };
-            if n == 0 {
+            if !is_loopback_host_header(&head) {
+                let body_str = json!({ "ok": false, "error": "Forbidden Host header" }).to_string();
+                let resp = format!(
+                    "HTTP/1.1 403 Forbidden\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body_str.len(),
+                    body_str
+                );
+                let _ = tokio::time::timeout(
+                    std::time::Duration::from_secs(5),
+                    stream.write_all(resp.as_bytes()),
+                )
+                .await;
                 return;
             }
-            let raw = String::from_utf8_lossy(&buf[..n]);
-            let (head, body_part) = raw.split_once("\r\n\r\n").unwrap_or((&raw, ""));
             let mut lines = head.lines();
             let req_line = lines.next().unwrap_or("");
             let mut parts = req_line.split_whitespace();
@@ -952,22 +1133,28 @@ pub async fn run_local_http_server(
             let authorized = head.lines().any(|line| {
                 line.split_once(':').is_some_and(|(name, value)| {
                     name.eq_ignore_ascii_case("authorization")
-                        && value.trim().strip_prefix("Bearer ") == Some(tok.as_str())
+                        && value.trim().strip_prefix("Bearer ").is_some_and(|got| {
+                            crate::app_lock::constant_time_eq(got.as_bytes(), tok.as_bytes())
+                        })
                 })
             });
             if !authorized {
                 let body_str = json!({ "ok": false, "error": "Unauthorized: invalid or missing Bearer token" }).to_string();
                 let resp = format!(
-                    "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\n\r\n{}",
+                    "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                     body_str.len(),
                     body_str
                 );
-                let _ = stream.write_all(resp.as_bytes()).await;
+                let _ = tokio::time::timeout(
+                    std::time::Duration::from_secs(5),
+                    stream.write_all(resp.as_bytes()),
+                )
+                .await;
                 return;
             }
 
             let (status, json_val) =
-                handle_rest_request(&sess, method, path, body_part, &db).await;
+                handle_rest_request(&sess, method, path, &body_part, &db).await;
             let status_text = match status {
                 200 => "200 OK",
                 202 => "202 Accepted",
@@ -981,7 +1168,11 @@ pub async fn run_local_http_server(
                 body_str.len(),
                 body_str
             );
-            let _ = stream.write_all(resp.as_bytes()).await;
+            let _ = tokio::time::timeout(
+                std::time::Duration::from_secs(10),
+                stream.write_all(resp.as_bytes()),
+            )
+            .await;
         });
     }
 }

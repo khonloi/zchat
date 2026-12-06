@@ -48,7 +48,6 @@ pub fn set_mic_level_from_peak(peak: f32) {
     MIC_LEVEL_PERMILLE.store((peak.clamp(0.0, 1.0) * 1000.0) as u32, Ordering::Relaxed);
 }
 
-
 /// Whether remote peer audio is currently above the speaking threshold.
 pub fn is_remote_speaking() -> bool {
     REMOTE_AUDIO_ACTIVE.load(Ordering::Relaxed)
@@ -100,21 +99,14 @@ fn is_usable_ffmpeg_file(path: &std::path::Path) -> bool {
     let Ok(meta) = std::fs::metadata(path) else {
         return false;
     };
-    if !meta.is_file() {
-        return false;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        if (meta.permissions().mode() & 0o111) == 0 {
-            return false;
-        }
-    }
-    true
+    meta.is_file()
 }
 
 fn scan_winget_gyan_ffmpeg(local_app_data: &std::path::Path) -> Option<std::path::PathBuf> {
-    let pkgs = local_app_data.join("Microsoft").join("WinGet").join("Packages");
+    let pkgs = local_app_data
+        .join("Microsoft")
+        .join("WinGet")
+        .join("Packages");
     let entries = std::fs::read_dir(&pkgs).ok()?;
     for entry in entries.take(64).flatten() {
         let name = entry.file_name();
@@ -139,6 +131,7 @@ fn scan_winget_gyan_ffmpeg(local_app_data: &std::path::Path) -> Option<std::path
     None
 }
 
+#[allow(clippy::too_many_arguments)]
 fn resolve_ffmpeg_exe_with(
     env_overrides: &[Option<std::ffi::OsString>],
     exe_dir: Option<&std::path::Path>,
@@ -150,20 +143,21 @@ fn resolve_ffmpeg_exe_with(
     win_programfiles_x86: Option<&std::path::Path>,
     include_system_fallbacks: bool,
 ) -> Option<std::path::PathBuf> {
-    for raw_opt in env_overrides {
-        if let Some(raw) = raw_opt {
-            let trimmed = raw.to_string_lossy().trim().trim_matches('"').to_string();
-            if !trimmed.is_empty() {
-                let p = std::path::PathBuf::from(trimmed);
-                if is_usable_ffmpeg_file(&p) {
-                    return Some(p);
-                }
+    for raw in env_overrides.iter().flatten() {
+        let trimmed = raw.to_string_lossy().trim().trim_matches('"').to_string();
+        if !trimmed.is_empty() {
+            let p = std::path::PathBuf::from(trimmed);
+            if is_usable_ffmpeg_file(&p) {
+                return Some(p);
             }
         }
     }
 
     if let Some(dir) = exe_dir {
-        for cand in [dir.join(FFMPEG_BIN_NAME), dir.join("bin").join(FFMPEG_BIN_NAME)] {
+        for cand in [
+            dir.join(FFMPEG_BIN_NAME),
+            dir.join("bin").join(FFMPEG_BIN_NAME),
+        ] {
             if is_usable_ffmpeg_file(&cand) {
                 return Some(cand);
             }
@@ -186,7 +180,12 @@ fn resolve_ffmpeg_exe_with(
     {
         if let Some(up) = win_userprofile {
             for cand in [
-                up.join("scoop").join("apps").join("ffmpeg").join("current").join("bin").join("ffmpeg.exe"),
+                up.join("scoop")
+                    .join("apps")
+                    .join("ffmpeg")
+                    .join("current")
+                    .join("bin")
+                    .join("ffmpeg.exe"),
                 up.join("scoop").join("shims").join("ffmpeg.exe"),
             ] {
                 if is_usable_ffmpeg_file(&cand) {
@@ -195,7 +194,11 @@ fn resolve_ffmpeg_exe_with(
             }
         }
         if let Some(la) = win_localappdata {
-            let link = la.join("Microsoft").join("WinGet").join("Links").join("ffmpeg.exe");
+            let link = la
+                .join("Microsoft")
+                .join("WinGet")
+                .join("Links")
+                .join("ffmpeg.exe");
             if is_usable_ffmpeg_file(&link) {
                 return Some(link);
             }
@@ -362,10 +365,7 @@ pub fn list_media_devices(refresh: bool) -> (Vec<String>, Vec<String>) {
 /// Return cached `(mics, cams, is_scanning)` immediately without blocking the UI thread.
 /// Spawns a background scan on cold cache or when `refresh` is true.
 pub fn list_media_devices_nonblocking(refresh: bool) -> (Vec<String>, Vec<String>, bool) {
-    let cached = CACHED_DEVICES
-        .lock()
-        .ok()
-        .and_then(|g| g.clone());
+    let cached = CACHED_DEVICES.lock().ok().and_then(|g| g.clone());
     if !refresh {
         if let Some(pair) = cached {
             return (pair.0, pair.1, DEVICES_SCANNING.load(Ordering::Acquire));
@@ -527,7 +527,6 @@ impl MediaHandle {
             local_port,
             false,
             None,
-            None,
         )
     }
 
@@ -543,8 +542,7 @@ impl MediaHandle {
         udp_rtcp_sock: Option<Arc<tokio::net::UdpSocket>>,
         local_port: u16,
         is_video: bool,
-        gui_tx: Option<crate::gui::GuiTx>,
-        egui_ctx: Option<eframe::egui::Context>,
+        event_sink: Option<MediaEventSink>,
     ) -> Result<Self> {
         let stop = Arc::new(AtomicBool::new(false));
         let mic_muted = Arc::new(AtomicBool::new(false));
@@ -582,8 +580,7 @@ impl MediaHandle {
                 relay_token,
                 slot_idx,
                 is_video,
-                gui_tx,
-                egui_ctx,
+                event_sink,
             );
         });
         threads.push(t);
@@ -724,8 +721,6 @@ fn mix_peer_bridge_audio(for_slot: u16, frame: &mut [f32]) {
     }
 }
 
-/// True if a raw relay-framed datagram is RTCP (PT 200..=207) containing a PLI or FIR.
-
 const VIDEO_PT: u8 = 97;
 
 /// Zalo video wire format, observed in two live calls (`voip.log` 2026-10-30, peer -> us), NOT RFC 6184:
@@ -849,6 +844,7 @@ fn build_group_audio_rtp_packet(
 /// - Extension ID 5 (`transport-wide-cc-02`, len=2): `0x51, twcc_hi, twcc_lo`
 /// - Extension ID 12 (`Zalo simulcast layer info`, len=3): `0xC2, layer_byte, pic_hi, pic_lo`
 /// - Extension ID 13 (`Zalo 56-bit NTP timestamp`, len=7): `0xD6, sec24_be[0..3], frac32_be[0..4], 0x00`
+#[allow(clippy::too_many_arguments)]
 fn build_group_video_rtp_packet(
     pt: u8,
     marker: bool,
@@ -1006,10 +1002,6 @@ fn depacketize_h264(
     }
     depacketize_rfc6184_h264(payload, frag_buf, h264_tx);
 }
-
-/// RFC 6184 packetization of one NAL unit (header byte included, no start code).
-/// No longer used on the wire (the peer sends/expects the Zalo format above); kept to test the RFC 6184 receive path.
-/// Returns one single-NAL payload when it fits in `max_payload`, otherwise FU-A fragments.
 
 /// Middle 32 bits of the NTP timestamp of the first Sender Report in a (compound) RTCP packet (the `LSR`
 /// value a receiver echoes back in its report block), or `None` if there is no SR.
@@ -1204,7 +1196,9 @@ pub fn resolve_capture_camera_device(
     {
         return Some(sel.to_string());
     }
-    cams.iter().find(|c| !failed.iter().any(|f| f == *c)).cloned()
+    cams.iter()
+        .find(|c| !failed.iter().any(|f| f == *c))
+        .cloned()
 }
 
 fn spawn_ffmpeg_stderr_logger(tag: &'static str, stderr: Option<std::process::ChildStderr>) {
@@ -1237,8 +1231,7 @@ fn spawn_camera_capture_thread(
     cam_enabled: Arc<AtomicBool>,
     want_keyframe: Arc<AtomicBool>,
     cam_au_tx: std::sync::mpsc::SyncSender<Vec<u8>>,
-    gui_tx: Option<crate::gui::GuiTx>,
-    egui_ctx: Option<eframe::egui::Context>,
+    event_sink: Option<MediaEventSink>,
 ) {
     thread::spawn(move || {
         use std::io::Read;
@@ -1254,10 +1247,10 @@ fn spawn_camera_capture_thread(
 
         // Optional local preview decoder (`ffmpeg` H.264 -> 240x180 RGBA)
         let (prev_tx, prev_rx) = std::sync::mpsc::sync_channel::<Vec<u8>>(15);
-        if let (Some(gtx), Some(ctx)) = (gui_tx.clone(), egui_ctx.clone()) {
+        if let Some(sink) = event_sink.clone() {
             let stop_p = stop.clone();
             thread::spawn(move || {
-                run_local_preview_decoder(stop_p, prev_rx, gtx, ctx);
+                run_local_preview_decoder(stop_p, prev_rx, sink);
             });
         }
 
@@ -1278,13 +1271,10 @@ fn spawn_camera_capture_thread(
                         "VCAM",
                         "ffmpeg not found in PATH or standard install dirs; camera capture unavailable",
                     );
-                    if let Some(ref gtx) = gui_tx {
-                        let _ = gtx.send(crate::gui::GuiEvent::StatusUpdate(
+                    if let Some(ref sink) = event_sink {
+                        sink(MediaEvent::StatusUpdate(
                             "⚠️ Không tìm thấy ffmpeg trong PATH để bật Camera (cài bằng: winget install Gyan.FFmpeg)".into(),
                         ));
-                    }
-                    if let Some(ref ctx) = egui_ctx {
-                        ctx.request_repaint();
                     }
                 }
                 thread::sleep(Duration::from_millis(500));
@@ -1304,13 +1294,10 @@ fn spawn_camera_capture_thread(
                 if !warned_missing {
                     warned_missing = true;
                     crate::voip_log::line("VCAM", "no available camera device found");
-                    if let Some(ref gtx) = gui_tx {
-                        let _ = gtx.send(crate::gui::GuiEvent::StatusUpdate(
+                    if let Some(ref sink) = event_sink {
+                        sink(MediaEvent::StatusUpdate(
                             "⚠️ Không tìm thấy thiết bị Camera khả dụng trên máy".into(),
                         ));
-                    }
-                    if let Some(ref ctx) = egui_ctx {
-                        ctx.request_repaint();
                     }
                 }
                 thread::sleep(Duration::from_millis(250));
@@ -1466,17 +1453,13 @@ fn find_aud_delimiter(buf: &[u8], start_from: usize) -> Option<usize> {
     if buf.len() < start_from + 6 {
         return None;
     }
-    for i in start_from..=buf.len() - 6 {
-        if buf[i] == 0
+    (start_from..=buf.len() - 6).find(|&i| {
+        buf[i] == 0
             && buf[i + 1] == 0
             && buf[i + 2] == 0
             && buf[i + 3] == 1
             && (buf[i + 4] & 0x1F) == 9
-        {
-            return Some(i);
-        }
-    }
-    None
+    })
 }
 
 fn strip_leading_aud(au: &[u8]) -> Vec<u8> {
@@ -1665,32 +1648,46 @@ impl SrtpContext {
     }
 }
 
-pub(crate) type VideoFrameTx = crate::gui::GuiTx;
-
-fn emit_sticker_image_ready(
-    gui_tx: &VideoFrameTx,
-    egui_ctx: &eframe::egui::Context,
-    key: String,
-    image: eframe::egui::ColorImage,
-) {
-    let _ = gui_tx.send(crate::gui::GuiEvent::StickerImageReady { key, image });
-    egui_ctx.request_repaint();
+/// Non-GUI events and decoded RGBA video frames emitted by the media engine.
+#[derive(Debug, Clone)]
+pub enum MediaEvent {
+    StatusUpdate(String),
+    VideoFrame {
+        key: String,
+        width: usize,
+        height: usize,
+        rgba: Vec<u8>,
+    },
+    VideoFrameCleared(String),
 }
 
-fn emit_sticker_image_failed(gui_tx: &Option<VideoFrameTx>, key: String) {
-    if let Some(tx) = gui_tx {
-        let _ = tx.send(crate::gui::GuiEvent::StickerImageFailed {
-            key,
-            permanent: false,
-        });
+pub type MediaEventSink = Arc<dyn Fn(MediaEvent) + Send + Sync>;
+
+fn emit_video_frame(
+    sink: &MediaEventSink,
+    key: String,
+    width: usize,
+    height: usize,
+    rgba: Vec<u8>,
+) {
+    sink(MediaEvent::VideoFrame {
+        key,
+        width,
+        height,
+        rgba,
+    });
+}
+
+fn emit_video_cleared(sink: &Option<MediaEventSink>, key: String) {
+    if let Some(s) = sink {
+        s(MediaEvent::VideoFrameCleared(key));
     }
 }
 
 fn run_local_preview_decoder(
     stop: Arc<AtomicBool>,
     rx: std::sync::mpsc::Receiver<Vec<u8>>,
-    gui_tx: VideoFrameTx,
-    egui_ctx: eframe::egui::Context,
+    sink: MediaEventSink,
 ) {
     use std::io::{Read, Write};
     use std::process::Stdio;
@@ -1784,8 +1781,7 @@ fn run_local_preview_decoder(
     while !stop.load(Ordering::Relaxed) {
         if stdout.read_exact(&mut frame).is_ok() {
             let (cw, ch, cropped) = trim_black_borders(&frame, PREV_W, PREV_H);
-            let img = eframe::egui::ColorImage::from_rgba_unmultiplied([cw, ch], &cropped);
-            emit_sticker_image_ready(&gui_tx, &egui_ctx, "call_local_video".to_string(), img);
+            emit_video_frame(&sink, "call_local_video".to_string(), cw, ch, cropped);
         } else {
             if !stop.load(Ordering::Relaxed) {
                 crate::voip_log::line("LPDEC", "ffmpeg local preview stdout closed early");
@@ -1828,8 +1824,6 @@ fn send_dgram(
         }
     }
 }
-
-/// True if a (compound) RTCP packet contains a PLI (PSFB fmt 1) or FIR (PSFB fmt 4).
 
 /// Extract the Opus payload slice from a standard RFC 3550 RTP v2 packet (handling CSRC & header extensions).
 fn extract_rtp_opus_payload(rtp: &[u8]) -> Option<&[u8]> {
@@ -1912,8 +1906,7 @@ fn run_media_loop(
     relay_token: u32,
     slot_idx: u16,
     is_video: bool,
-    gui_tx: Option<crate::gui::GuiTx>,
-    egui_ctx: Option<eframe::egui::Context>,
+    event_sink: Option<MediaEventSink>,
 ) {
     let (h264_tx, h264_rx) = std::sync::mpsc::sync_channel::<Vec<u8>>(120);
     let (cam_au_tx, cam_au_rx) = std::sync::mpsc::sync_channel::<Vec<u8>>(4);
@@ -1925,24 +1918,22 @@ fn run_media_loop(
     } else {
         format!("call_remote_video_{slot_idx}")
     };
-    if let (Some(tx), Some(ctx)) = (gui_tx.clone(), egui_ctx.clone()) {
+    if let Some(sink) = event_sink.clone() {
         let stop_v = stop.clone();
         let synced_v = video_synced.clone();
         decoder_active = true;
         thread::spawn(move || {
-            run_h264_ffmpeg_decoder(stop_v, h264_rx, tx, ctx, synced_v, tex_key);
+            run_h264_ffmpeg_decoder(stop_v, h264_rx, sink, synced_v, tex_key);
         });
     }
-    let gui_tx_extra = gui_tx.clone();
-    let egui_ctx_extra = egui_ctx.clone();
+    let sink_extra = event_sink.clone();
     if slot_idx == 0 {
         spawn_camera_capture_thread(
             stop.clone(),
             cam_enabled.clone(),
             want_keyframe.clone(),
             cam_au_tx,
-            gui_tx,
-            egui_ctx,
+            event_sink,
         );
     }
     let mut fu_a_buf: Vec<u8> = Vec::with_capacity(65536);
@@ -2150,13 +2141,14 @@ fn run_media_loop(
     let mut last_shared_cam_seq: u64 = 0;
     let mut primary_video_ssrc: u32 = 0;
     let mut last_primary_vid_rx: Option<std::time::Instant> = None;
-    let mut extra_vid_streams: Vec<(
+    type ExtraVideoStream = (
         u32,
         String,
         Vec<u8>,
         std::sync::mpsc::SyncSender<Vec<u8>>,
         Option<std::time::Instant>,
-    )> = Vec::new();
+    );
+    let mut extra_vid_streams: Vec<ExtraVideoStream> = Vec::new();
     let mut room_partners: Vec<u32> = Vec::new();
     let mut tx_layer_byte: u8 = 0x00;
     if partner_uid_u32 != 0 && partner_uid_u32 != from_uid_u32 {
@@ -2165,7 +2157,7 @@ fn run_media_loop(
 
     while !stop.load(Ordering::Relaxed) {
         let mut frame: Vec<f32> = {
-            let mut b = input_buf.lock().unwrap();
+            let mut b = input_buf.lock().unwrap_or_else(|e| e.into_inner());
             if b.len() >= FRAME_SAMPLES {
                 b.drain(0..FRAME_SAMPLES).collect()
             } else {
@@ -2244,7 +2236,7 @@ fn run_media_loop(
             let cam_on = cam_enabled.load(Ordering::Relaxed);
             let force_kf = vid_frame_no == 0
                 || vid_gop_pos >= H264_PSLICES.len()
-                || vid_frame_no % VIDEO_IDR_INTERVAL_FRAMES == 0
+                || vid_frame_no.is_multiple_of(VIDEO_IDR_INTERVAL_FRAMES)
                 || want_keyframe.swap(false, Ordering::Relaxed);
 
             // Drain latest live webcam access unit if available (or read shared webcam stream for extra legs)
@@ -2605,7 +2597,7 @@ fn run_media_loop(
                 static LOGGED_RX: std::sync::atomic::AtomicUsize =
                     std::sync::atomic::AtomicUsize::new(0);
                 let cnt = LOGGED_RX.fetch_add(1, Ordering::Relaxed);
-                if cnt < 16 || cnt % 100 == 0 {
+                if cnt < 16 || cnt.is_multiple_of(100) {
                     crate::call::trace_line(
                         "RTP<",
                         format!("from={peer_s} len={n} outer=0x{:02x} pt={pt}", raw_pkt[0]),
@@ -2659,9 +2651,7 @@ fn run_media_loop(
                         let idx = if let Some(pos) = stream_pos {
                             Some(pos)
                         } else if extra_vid_streams.len() < 5 {
-                            if let (Some(tx), Some(ctx)) =
-                                (gui_tx_extra.clone(), egui_ctx_extra.clone())
-                            {
+                            if let Some(sink) = sink_extra.clone() {
                                 let stream_num = extra_vid_streams.len() + 1;
                                 let tex_key = format!("call_remote_video_{stream_num}");
                                 let tex_key_cl = tex_key.clone();
@@ -2670,7 +2660,7 @@ fn run_media_loop(
                                 let synced_vn = Arc::new(AtomicBool::new(false));
                                 thread::spawn(move || {
                                     run_h264_ffmpeg_decoder(
-                                        stop_vn, rx_n, tx, ctx, synced_vn, tex_key_cl,
+                                        stop_vn, rx_n, sink, synced_vn, tex_key_cl,
                                     );
                                 });
                                 extra_vid_streams.push((
@@ -2708,14 +2698,14 @@ fn run_media_loop(
                 } else {
                     format!("call_remote_video_{slot_idx}")
                 };
-                emit_sticker_image_failed(&gui_tx_extra, pri_key);
+                emit_video_cleared(&sink_extra, pri_key);
             }
         }
         for (_, tex_key, _, _, last_rx) in &mut extra_vid_streams {
             if let Some(t) = *last_rx {
                 if t.elapsed() >= Duration::from_millis(1800) {
                     *last_rx = None;
-                    emit_sticker_image_failed(&gui_tx_extra, tex_key.clone());
+                    emit_video_cleared(&sink_extra, tex_key.clone());
                 }
             }
         }
@@ -2931,8 +2921,7 @@ fn trim_black_borders(rgba: &[u8], w: usize, h: usize) -> (usize, usize, Vec<u8>
 fn run_h264_ffmpeg_decoder(
     stop: Arc<AtomicBool>,
     h264_rx: std::sync::mpsc::Receiver<Vec<u8>>,
-    gui_tx: VideoFrameTx,
-    egui_ctx: eframe::egui::Context,
+    sink: MediaEventSink,
     synced: Arc<AtomicBool>,
     tex_key: String,
 ) {
@@ -3018,8 +3007,7 @@ fn run_h264_ffmpeg_decoder(
         }
 
         let stop_reader = stop.clone();
-        let gui_tx_r = gui_tx.clone();
-        let egui_ctx_r = egui_ctx.clone();
+        let sink_r = sink.clone();
         let tex_key_r = tex_key.clone();
         let dec_cnt_r = decoded_counter.clone();
         let reader_handle = thread::spawn(move || {
@@ -3027,18 +3015,11 @@ fn run_h264_ffmpeg_decoder(
             while !stop_reader.load(Ordering::Relaxed) {
                 if stdout.read_exact(&mut raw_frame).is_ok() {
                     let total_dec = dec_cnt_r.fetch_add(1, Ordering::Relaxed) + 1;
-                    if total_dec == 1 || total_dec % 100 == 0 {
+                    if total_dec == 1 || total_dec.is_multiple_of(100) {
                         crate::voip_log::line("VDEC", format!("decoded frame #{total_dec}"));
                     }
                     let (cw, ch, cropped) = trim_black_borders(&raw_frame, VID_W, VID_H);
-                    let color_img =
-                        eframe::egui::ColorImage::from_rgba_unmultiplied([cw, ch], &cropped);
-                    emit_sticker_image_ready(
-                        &gui_tx_r,
-                        &egui_ctx_r,
-                        tex_key_r.clone(),
-                        color_img,
-                    );
+                    emit_video_frame(&sink_r, tex_key_r.clone(), cw, ch, cropped);
                 } else {
                     break;
                 }
@@ -3068,7 +3049,7 @@ fn run_h264_ffmpeg_decoder(
                             );
                         } else {
                             dropped += 1;
-                            if dropped == 1 || dropped % 100 == 0 {
+                            if dropped == 1 || dropped.is_multiple_of(100) {
                                 crate::voip_log::line(
                                     "VDEC",
                                     format!(
@@ -3110,7 +3091,7 @@ fn run_h264_ffmpeg_decoder(
                     }
                     let _ = stdin.flush();
                     fed += 1;
-                    if fed == 1 || fed % 100 == 0 {
+                    if fed == 1 || fed.is_multiple_of(100) {
                         crate::voip_log::line("VDEC", format!("fed {fed} access units to ffmpeg"));
                     }
                 }

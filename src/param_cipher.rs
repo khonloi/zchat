@@ -22,46 +22,42 @@ fn split_even_odd(s: &str) -> (Vec<char>, Vec<char>) {
     (even, odd)
 }
 
-/// `Math.random().toString(16).substr(2, n)` — 8 random hex chars would be 4 bytes;
-/// the bundle produces 6..12 hex chars.
 /// Zalo `generateRandomString(n)`: `n` ký tự base62 (`A-Za-z0-9`).
 /// Dùng cho Sync V2 `syncId` — server/phone validate format này.
 pub fn random_base62(len: usize) -> String {
-    use std::time::{SystemTime, UNIX_EPOCH};
-    let mut seed = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos() as u64)
-        .unwrap_or(1)
-        ^ (std::process::id() as u64).wrapping_mul(0x9E3779B97F4A7C15);
     const B62: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
     let mut out = String::with_capacity(len);
-    for _ in 0..len {
-        // xorshift64*
-        seed ^= seed >> 12;
-        seed ^= seed << 25;
-        seed ^= seed >> 27;
-        let r = seed.wrapping_mul(0x2545F4914F6CDD1D);
-        out.push(B62[(r >> 58) as usize % 62] as char);
+    let mut buf = [0u8; 64];
+    while out.len() < len {
+        if getrandom::fill(&mut buf).is_err() {
+            break;
+        }
+        for &b in &buf {
+            if b < 248 {
+                out.push(B62[(b % 62) as usize] as char);
+                if out.len() == len {
+                    break;
+                }
+            }
+        }
     }
     out
 }
 
 pub fn random_hex(len: usize) -> String {
-    use std::time::{SystemTime, UNIX_EPOCH};
-    let mut seed = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos() as u64)
-        .unwrap_or(1)
-        ^ (std::process::id() as u64) << 23;
     const HEX: &[u8] = b"0123456789abcdef";
+    let mut raw = vec![0u8; len.div_ceil(2)];
+    let _ = getrandom::fill(&mut raw);
     let mut out = String::with_capacity(len);
-    for _ in 0..len {
-        // xorshift64*
-        seed ^= seed >> 12;
-        seed ^= seed << 25;
-        seed ^= seed >> 27;
-        let r = seed.wrapping_mul(0x2545F4914F6CDD1D);
-        out.push(HEX[(r >> 33) as usize % 16] as char);
+    for b in raw {
+        out.push(HEX[(b >> 4) as usize] as char);
+        if out.len() == len {
+            break;
+        }
+        out.push(HEX[(b & 0x0f) as usize] as char);
+        if out.len() == len {
+            break;
+        }
     }
     out
 }
@@ -87,6 +83,13 @@ pub struct ParamCipher {
     /// Derived AES key for the payload.
     pub encrypt_key: String,
     pub enc_ver: &'static str,
+}
+
+impl Drop for ParamCipher {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        self.encrypt_key.zeroize();
+    }
 }
 
 impl ParamCipher {

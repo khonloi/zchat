@@ -16,54 +16,60 @@ from dataclasses import dataclass
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 
-GUI_FILES = [
-    ROOT / "src/gui.rs",
-    ROOT / "src/gui/app_lock_ui.rs",
-    ROOT / "src/gui/attachments.rs",
-    ROOT / "src/gui/messages.rs",
-    ROOT / "src/gui/modals.rs",
-    ROOT / "src/gui/theme.rs",
-    ROOT / "src/gui/windows_tray.rs",
-    ROOT / "src/gui/worker.rs",
-    ROOT / "src/gui/workspace.rs",
-]
+GUI_FILES = sorted(
+    [
+        ROOT / "src/gui.rs",
+        ROOT / "src/gui/app_lock_ui.rs",
+        ROOT / "src/gui/attachments.rs",
+        ROOT / "src/gui/theme.rs",
+        ROOT / "src/gui/windows_tray.rs",
+        *(ROOT / "src/gui/messages").rglob("*.rs"),
+        *(ROOT / "src/gui/modals").rglob("*.rs"),
+        *(ROOT / "src/gui/worker").rglob("*.rs"),
+        *(ROOT / "src/gui/workspace").rglob("*.rs"),
+    ]
+)
 
-UI_THREAD_FILES = [
-    ROOT / "src/gui.rs",
-    ROOT / "src/gui/app_lock_ui.rs",
-    ROOT / "src/gui/attachments.rs",
-    ROOT / "src/gui/messages.rs",
-    ROOT / "src/gui/modals.rs",
-    ROOT / "src/gui/theme.rs",
-    ROOT / "src/gui/windows_tray.rs",
-    ROOT / "src/gui/workspace.rs",
-]
+UI_THREAD_FILES = sorted(
+    [
+        ROOT / "src/gui.rs",
+        ROOT / "src/gui/app_lock_ui.rs",
+        ROOT / "src/gui/attachments.rs",
+        ROOT / "src/gui/theme.rs",
+        ROOT / "src/gui/windows_tray.rs",
+        *(ROOT / "src/gui/messages").rglob("*.rs"),
+        *(ROOT / "src/gui/modals").rglob("*.rs"),
+        *(ROOT / "src/gui/workspace").rglob("*.rs"),
+    ]
+)
 
-STRICT_NON_GUI_MODULES = [
-    ROOT / "src/account_manager.rs",
-    ROOT / "src/api_mcp.rs",
-    ROOT / "src/app_lock.rs",
-    ROOT / "src/chat.rs",
-    ROOT / "src/crypto.rs",
-    ROOT / "src/data_dir.rs",
-    ROOT / "src/endpoints.rs",
-    ROOT / "src/history_sync.rs",
-    ROOT / "src/media_resources.rs",
-    ROOT / "src/qr.rs",
-    ROOT / "src/reactions.rs",
-    ROOT / "src/scheduler.rs",
-    ROOT / "src/session.rs",
-    ROOT / "src/store.rs",
-    ROOT / "src/zproto_host.rs",
-]
+STRICT_NON_GUI_MODULES = sorted(
+    [
+        ROOT / "src/account_manager.rs",
+        ROOT / "src/api_mcp.rs",
+        ROOT / "src/app_lock.rs",
+        ROOT / "src/call.rs",
+        *(ROOT / "src/chat").rglob("*.rs"),
+        ROOT / "src/crypto.rs",
+        ROOT / "src/data_dir.rs",
+        ROOT / "src/endpoints.rs",
+        ROOT / "src/history_sync.rs",
+        ROOT / "src/media.rs",
+        ROOT / "src/media_resources.rs",
+        ROOT / "src/qr.rs",
+        ROOT / "src/reactions.rs",
+        ROOT / "src/scheduler.rs",
+        ROOT / "src/session.rs",
+        ROOT / "src/single_instance.rs",
+        ROOT / "src/store.rs",
+        ROOT / "src/tui.rs",
+        ROOT / "src/updater.rs",
+        ROOT / "src/zproto_host.rs",
+    ]
+)
 
-# Legacy ratchet for modules that still hold historical GuiTx coupling.
-# Counts may only decrease toward 0; new references fail CI immediately.
-LEGACY_GUI_RATCHET: dict[str, int] = {
-    "src/call.rs": 4,
-    "src/media.rs": 10,
-    "src/tui.rs": 2,
-}
+# Legacy ratchet has been driven down to zero across all domain/non-GUI modules.
+LEGACY_GUI_RATCHET: dict[str, int] = {}
 
 LITERAL_NUM_RE = re.compile(
     r"^[+-]?(?:\d+(?:_\d+)*(?:\.\d+(?:_\d+)*)?)(?:_?(?:f32|f64|usize|isize|u\d+|i\d+))?$"
@@ -245,7 +251,7 @@ def check_r3_architecture_boundaries() -> list[Violation]:
     for path in STRICT_NON_GUI_MODULES:
         for lineno, raw in split_prod_lines(path):
             code = strip_strings_and_comments(raw)
-            if "crate::gui" in code:
+            if "crate::gui" in code or "eframe::egui" in code:
                 violations.append(
                     Violation(
                         rule="R3:arch-boundary",
@@ -328,7 +334,7 @@ def check_r5_data_hygiene() -> list[Violation]:
         )
         if res.returncode == 0:
             forbidden_re = re.compile(
-                r"(^|/)session\.json$|^accounts/|\.db$|\.db-(?:wal|shm)$|(^|/)crash\.log$|(^|/)app_lock\.json$"
+                r"(^|/)session\.json$|^accounts/|\.db$|\.db-(?:wal|shm)$|(^|/)(?:crash|sync_debug|call_trace|voip)\.log$|(^|/)app_lock\.json$"
             )
             for tracked in res.stdout.splitlines():
                 if forbidden_re.search(tracked.strip()):
@@ -360,6 +366,30 @@ def check_r5_data_hygiene() -> list[Violation]:
                         location=f"{rel}:{lineno}",
                         snippet=raw.strip(),
                         fix_hint=write_fix,
+                    )
+                )
+
+    host_fix = (
+        "FIX ROOT CAUSE: All Zalo service/CDN/WebSocket hosts must be defined as constants "
+        "in `src/endpoints.rs` and referenced from there — never hardcode `zalo.me`, `zaloapp.com`, "
+        "`zdn.vn`, or `zadn.vn` URLs in production modules."
+    )
+    zalo_url_re = re.compile(
+        r"""["'](?:https?|wss?)://[^"'\s]*(?:zalo\.me|zaloapp\.com|zdn\.vn|zadn\.vn)[^"'\s]*["']"""
+    )
+    for path in sorted((ROOT / "src").rglob("*.rs")):
+        rel = path.relative_to(ROOT).as_posix()
+        if rel == "src/endpoints.rs" or rel.startswith("src/bin/"):
+            continue
+        for lineno, raw in split_prod_lines(path):
+            stripped_comment = raw.split("//", 1)[0]
+            if zalo_url_re.search(stripped_comment):
+                violations.append(
+                    Violation(
+                        rule="R5:centralized-endpoints",
+                        location=f"{rel}:{lineno}",
+                        snippet=raw.strip(),
+                        fix_hint=host_fix,
                     )
                 )
     return violations
@@ -443,6 +473,47 @@ def check_r8_no_windows_powershell_gui_notify() -> list[Violation]:
     return violations
 
 
+def check_r9_no_ui_thread_blocking_io() -> list[Violation]:
+    violations: list[Violation] = []
+    fix = (
+        "FIX ROOT CAUSE: UI thread files must not perform blocking SQLite, disk/process, "
+        "or PBKDF2/Argon2 crypto operations synchronously. Offload via `WorkerCmd` in "
+        "`src/gui/worker.rs` or place startup/background OS helpers in `src/gui/os_ops.rs`."
+    )
+    blocking_re = re.compile(
+        r"(?:"
+        r"MessageStore::open(?:_no_migrate)?|"
+        r"scheduler::(?:list_pending_scheduled|schedule_message|update_scheduled_message|cancel_scheduled_message|claim_)|"
+        r"Command::new|"
+        r"std::fs::(?:write|copy|read\(|read_to_string|metadata|create_dir_all|remove_file|OpenOptions)|"
+        r"relocate_storage_root|"
+        r"clear_all_caches|"
+        r"import_history_from_path|"
+        r"load_history_into_threads|"
+        r"\.verify_attempt\b|"
+        r"::create_enabled\b|"
+        r"\.change_passcode\b|"
+        r"create_hidden_pin_digest|"
+        r"verify_hidden_pin_digest"
+        r")"
+    )
+    for path in UI_THREAD_FILES:
+        if not path.exists():
+            continue
+        for lineno, raw in split_prod_lines(path):
+            code = strip_strings_and_comments(raw)
+            if blocking_re.search(code):
+                violations.append(
+                    Violation(
+                        rule="R9:no-ui-thread-blocking-io",
+                        location=f"{path.relative_to(ROOT)}:{lineno}",
+                        snippet=raw.strip(),
+                        fix_hint=fix,
+                    )
+                )
+    return violations
+
+
 def main() -> int:
     checks = [
         ("R1 Panic-free GUI (.unwrap/.expect)", check_r1_no_gui_unwrap),
@@ -456,6 +527,7 @@ def main() -> int:
         (f"R6 Regular comment ratchet (<= {MAX_REGULAR_COMMENTS})", check_r6_comment_budget),
         (f"R7 Manual GUI timer ratchet (<= {MAX_GUI_MANUAL_TIMERS})", check_r7_no_new_manual_timers),
         ("R8 Custom popup on Windows (no PowerShell notify)", check_r8_no_windows_powershell_gui_notify),
+        ("R9 No blocking SQLite/FS/process/PBKDF2 on UI thread", check_r9_no_ui_thread_blocking_io),
     ]
 
     all_violations: list[Violation] = []

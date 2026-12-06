@@ -1,5 +1,9 @@
 use super::*;
 
+mod scripts_and_reminders;
+use scripts_and_reminders::render_quote_target;
+pub(crate) use scripts_and_reminders::{extract_active_mention_query, MentionCandidate};
+
 /// Computes the vertical height reserved for the central chat message ScrollArea
 /// so the composer toolbar and optional sticker picker remain visible on compact windows (e.g. 480x360).
 pub(crate) fn compute_chat_stream_height(avail_h: f32, reserved_bottom_h: f32) -> f32 {
@@ -13,7 +17,10 @@ pub(crate) fn compute_chat_stream_height(avail_h: f32, reserved_bottom_h: f32) -
 
 /// Resolves right-drawer circle action #4 ("Quản lý nhóm" / "Đồng bộ lịch sử"):
 /// returns `(next_ext_open, should_scroll_to_workspace, should_sync_history)`.
-pub(crate) fn resolve_group_manage_click(is_group: bool, currently_open: bool) -> (bool, bool, bool) {
+pub(crate) fn resolve_group_manage_click(
+    is_group: bool,
+    currently_open: bool,
+) -> (bool, bool, bool) {
     if is_group {
         let next = !currently_open;
         (next, next, false)
@@ -38,8 +45,7 @@ pub(crate) fn compute_chat_scroll_resync(
     let max_offset = (content_h - inner_h).max(0.0);
     let rendered_stale = (rendered_offset_y - max_offset).abs() > 1.0;
     let stuck_at_bottom = (post_offset_y - max_offset).abs() <= 1.0;
-    if (force_bottom && (rendered_stale || !stuck_at_bottom))
-        || (stuck_at_bottom && rendered_stale)
+    if (force_bottom && (rendered_stale || !stuck_at_bottom)) || (stuck_at_bottom && rendered_stale)
     {
         Some(max_offset)
     } else {
@@ -48,12 +54,7 @@ pub(crate) fn compute_chat_scroll_resync(
 }
 
 /// Persists snapped bottom offset and requests an immediate multipass discard (or repaint fallback).
-fn sync_chat_scroll_bottom_pass(
-    ctx: &egui::Context,
-    scroll_id: Id,
-    target_y: f32,
-    offset_x: f32,
-) {
+fn sync_chat_scroll_bottom_pass(ctx: &egui::Context, scroll_id: Id, target_y: f32, offset_x: f32) {
     let mut state = egui::scroll_area::State::default();
     state.offset = Vec2::new(offset_x, target_y);
     state.store(ctx, scroll_id);
@@ -73,6 +74,7 @@ pub(crate) fn compute_compact_drawer_width(screen_w: f32) -> f32 {
 }
 
 /// Computes total width reserved for the right-aligned action buttons in the Chat Header.
+#[allow(dead_code)]
 pub(crate) fn compute_chat_header_actions_width(is_group: bool, is_narrow_w: bool) -> f32 {
     // Buttons: search(34) + vanish(34) + audio(34) + video(96 or 34) + divider(8) + drawer(34) + gaps(20)
     let vid_w = if is_group && !is_narrow_w { 96.0 } else { 34.0 };
@@ -158,7 +160,12 @@ pub(crate) fn format_sidebar_time(ts_raw: i64, now_unix_secs: i64, fallback: &st
     } else if dt.year() == now_dt.year() {
         format!("{:02}/{:02}", dt.day(), dt.month())
     } else {
-        format!("{:02}/{:02}/{:02}", dt.day(), dt.month(), dt.year().rem_euclid(100))
+        format!(
+            "{:02}/{:02}/{:02}",
+            dt.day(),
+            dt.month(),
+            dt.year().rem_euclid(100)
+        )
     }
 }
 
@@ -166,7 +173,11 @@ pub(super) fn fit_text_to_width(ui: &egui::Ui, text: &str, font: &FontId, max_w:
     if max_w < 8.0 || text.is_empty() {
         return String::new();
     }
-    let full_w = ui.fonts(|f| f.layout_no_wrap(text.to_string(), font.clone(), Color32::WHITE).size().x);
+    let full_w = ui.fonts(|f| {
+        f.layout_no_wrap(text.to_string(), font.clone(), Color32::WHITE)
+            .size()
+            .x
+    });
     if full_w <= max_w {
         return text.to_string();
     }
@@ -174,10 +185,14 @@ pub(super) fn fit_text_to_width(ui: &egui::Ui, text: &str, font: &FontId, max_w:
     let mut lo = 0usize;
     let mut hi = chars.len();
     while lo < hi {
-        let mid = (lo + hi + 1) / 2;
+        let mid = (lo + hi).div_ceil(2);
         let mut candidate: String = chars[..mid].iter().collect();
         candidate.push('…');
-        let w = ui.fonts(|f| f.layout_no_wrap(candidate, font.clone(), Color32::WHITE).size().x);
+        let w = ui.fonts(|f| {
+            f.layout_no_wrap(candidate, font.clone(), Color32::WHITE)
+                .size()
+                .x
+        });
         if w <= max_w {
             lo = mid;
         } else {
@@ -221,7 +236,15 @@ pub(crate) fn replace_active_mention_in_text(
 }
 
 /// Cached sidebar filter+sort result (query, filter, len, fingerprint, selected, indices, at).
-pub(crate) type ThreadListCache = Option<(String, String, usize, u64, usize, Vec<usize>, std::time::Instant)>;
+pub(crate) type ThreadListCache = Option<(
+    String,
+    String,
+    usize,
+    u64,
+    usize,
+    Vec<usize>,
+    std::time::Instant,
+)>;
 
 impl ZaloGuiApp {
     /// Start loading the full-resolution texture the image viewer shows. Message bubbles and
@@ -363,11 +386,8 @@ impl ZaloGuiApp {
                             Pos2::new(nav1_rect.right() - 6.0, nav1_rect.top() + 7.0),
                             Vec2::new(bw, 15.0),
                         );
-                        ui.painter().rect_filled(
-                            badge_rect,
-                            Rounding::same(7.5),
-                            pal.danger,
-                        );
+                        ui.painter()
+                            .rect_filled(badge_rect, Rounding::same(7.5), pal.danger);
                         ui.painter().rect_stroke(
                             badge_rect,
                             Rounding::same(7.5),
@@ -1474,7 +1494,7 @@ impl ZaloGuiApp {
                         ts_b.cmp(&ts_a)
                     });
 
-                    let msg_hits: crate::gui::MsgHits =
+                    let msg_hits: (crate::gui::MsgHits, Option<(String, String)>) =
                         if query.chars().count() >= 2 && !pin_query_matched {
                             let mut hits = Vec::new();
                             // RAM scan trước (nhanh, giữ hành vi cũ).
@@ -1506,38 +1526,53 @@ impl ZaloGuiApp {
                             let use_db = pq.from.is_some() || pq.in_thread.is_some() || !pq.has.is_empty()
                                 || pq.before_ms.is_some() || pq.after_ms.is_some()
                                 || pq.is_starred || pq.is_pinned || !pq.phrases.is_empty() || !pq.hashtags.is_empty();
+                            let mut pending_db: Option<(String, String)> = None;
                             if use_db || hits.len() < 25 {
-                                let db = crate::store::db_path_for_account(&self.user_uin);
-                                if let Ok(st) = crate::store::MessageStore::open_no_migrate(&db) {
-                                    if let Ok(db_hits) = st.search_messages_advanced(&pq, 25) {
-                                        for sm in db_hits {
-                                            if hits.len() >= 25 { break; }
-                                            if hits.iter().any(|(_, _, txt, _, _)| *txt == sm.text) { continue; }
-                                            let t_idx = self.threads.iter().position(|t| t.id == sm.thread_id).unwrap_or(usize::MAX);
-                                            if t_idx == usize::MAX { continue; }
-                                            let t = &self.threads[t_idx];
-                                            if self.is_thread_hidden_locked(&t.id, t.presentation.hidden) {
-                                                continue;
-                                            }
-                                            hits.push((t_idx, t.name.clone(), sm.text.clone(), crate::clock::message_time(sm.ts), t.is_group));
+                                let db_key = format!("{}:{}", self.user_uin, self.search_query);
+                                if self.search_db_hits_cache.0 == db_key {
+                                    for sm in &self.search_db_hits_cache.1 {
+                                        if hits.len() >= 25 { break; }
+                                        if hits.iter().any(|(_, _, txt, _, _)| *txt == sm.text) { continue; }
+                                        let t_idx = self.threads.iter().position(|t| t.id == sm.thread_id).unwrap_or(usize::MAX);
+                                        if t_idx == usize::MAX { continue; }
+                                        let t = &self.threads[t_idx];
+                                        if self.is_thread_hidden_locked(&t.id, t.presentation.hidden) {
+                                            continue;
                                         }
+                                        hits.push((t_idx, t.name.clone(), sm.text.clone(), crate::clock::message_time(sm.ts), t.is_group));
                                     }
+                                } else if self.search_db_pending.as_deref() != Some(db_key.as_str()) {
+                                    pending_db = Some((self.search_query.clone(), db_key));
                                 }
                             }
-                            hits
+                            (hits, pending_db)
                         } else {
-                            Vec::new()
+                            (Vec::new(), None)
                         };
-                    (filtered_indices, msg_hits)
+                    (filtered_indices, msg_hits.0, msg_hits.1)
                 }));
-                let (filtered_indices, msg_hits): (Vec<usize>, crate::gui::MsgHits) = match search_outcome {
-                    Ok(pair) => pair,
+                let (filtered_indices, msg_hits, pending_db): (
+                    Vec<usize>,
+                    crate::gui::MsgHits,
+                    Option<(String, String)>,
+                ) = match search_outcome {
+                    Ok(triple) => triple,
                     Err(_) => {
                         self.search_query.clear();
                         self.show_toast("⚠️ Đã đặt lại bộ lọc tìm kiếm");
-                        ((0..self.threads.len()).collect(), Vec::new())
+                        ((0..self.threads.len()).collect(), Vec::new(), None)
                     }
                 };
+                if let Some((q_raw, db_key)) = pending_db {
+                    if let Some(tx) = WORKER_TX.get() {
+                        self.search_db_pending = Some(db_key.clone());
+                        let _ = tx.send(WorkerCmd::SearchHistory {
+                            uin: self.user_uin.clone(),
+                            query_raw: q_raw,
+                            cache_key: db_key,
+                        });
+                    }
+                }
                 self.thread_list_cache = Some((
                     cache_key.0,
                     cache_key.1,
@@ -1567,7 +1602,7 @@ impl ZaloGuiApp {
                     AssignFolder(String, String, bool),
                 }
                 let mut pending_ctx_action: Option<ThreadCtxAction> = None;
-                let now_unix = crate::login::unix_now() as i64;
+                let now_unix = crate::login::unix_now();
                 egui::ScrollArea::vertical()
                     .id_salt("threads_list_scroll")
                     .auto_shrink([false, false])
@@ -2447,14 +2482,13 @@ impl ZaloGuiApp {
                                 }
                             }
                             if let Some(mid) = crate::gui::advance_thread_read_point(t) {
-                                let tid_c = tid.clone();
-                                let uin_c = self.user_uin.clone();
-                                std::thread::spawn(move || {
-                                    let db = crate::store::db_path_for_account(&uin_c);
-                                    if let Ok(mut store) = crate::store::MessageStore::open(&db) {
-                                        let _ = store.set_thread_read(&tid_c, &mid);
-                                    }
-                                });
+                                if let Some(tx) = WORKER_TX.get() {
+                                    let _ = tx.send(WorkerCmd::MarkThreadRead {
+                                        uin: self.user_uin.clone(),
+                                        thread_id: tid.clone(),
+                                        last_msg_id: mid,
+                                    });
+                                }
                             }
                         }
                         if !self.settings.block_seen {
@@ -2727,35 +2761,13 @@ impl ZaloGuiApp {
                     && !self.group_note_loading.contains(d_id)
                     && !self.group_note_load_error.contains_key(d_id)
                 {
-                    self.group_note_loading.insert(d_id.clone());
-                    let tid = d_id.clone();
-                    let uin = self.user_uin.clone();
-                    let tx = self.event_tx.clone();
-                    std::thread::spawn(move || {
-                        let db = crate::store::db_path_for_account(&uin);
-                        match crate::store::MessageStore::open(&db) {
-                            Ok(store) => {
-                                let note = store.get_group_note(&tid);
-                                let watch = store.list_group_watch(&tid);
-                                let _ = tx.send(crate::gui::GuiEvent::GroupNoteLoaded {
-                                    thread_id: tid,
-                                    uin,
-                                    note: Some(note),
-                                    watch,
-                                    error: None,
-                                });
-                            }
-                            Err(e) => {
-                                let _ = tx.send(crate::gui::GuiEvent::GroupNoteLoaded {
-                                    thread_id: tid,
-                                    uin,
-                                    note: None,
-                                    watch: Vec::new(),
-                                    error: Some(e.to_string()),
-                                });
-                            }
-                        }
-                    });
+                    if let Some(tx) = WORKER_TX.get() {
+                        self.group_note_loading.insert(d_id.clone());
+                        let _ = tx.send(WorkerCmd::LoadGroupNote {
+                            uin: self.user_uin.clone(),
+                            thread_id: d_id.clone(),
+                        });
+                    }
                 }
                 if *d_is_group {
                     if let Some(edited) = self.group_note_edited_at.get(d_id).copied() {
@@ -2766,46 +2778,24 @@ impl ZaloGuiApp {
                             .is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(3));
                         if edited.elapsed() >= std::time::Duration::from_secs(1) && retry_ok {
                             // Đánh dấu đang lưu bằng cách dời mốc edited về hiện tại
-                            // (tránh spawn trùng), nhưng giữ key pending để fail còn retry.
+                            // (tránh gửi trùng), nhưng giữ key pending để fail còn retry.
                             self.group_note_edited_at
                                 .insert(d_id.clone(), std::time::Instant::now());
                             self.group_note_save_retry_at.remove(d_id);
-                            let tid = d_id.clone();
-                            let uin = self.user_uin.clone();
-                            let draft =
-                                self.group_note_drafts.get(d_id).cloned().unwrap_or_default();
-                            let tx = self.event_tx.clone();
-                            std::thread::spawn(move || {
-                                let db = crate::store::db_path_for_account(&uin);
-                                let res = crate::store::MessageStore::open(&db).and_then(
-                                    |mut st| {
-                                        st.set_group_note(
-                                            &tid,
-                                            &draft,
-                                            chrono::Local::now().timestamp(),
-                                        )
-                                    },
-                                );
-                                match res {
-                                    Ok(()) => {
-                                        let saved_at = crate::clock::message_time(
-                                            chrono::Local::now().timestamp_millis(),
-                                        );
-                                        let _ = tx.send(crate::gui::GuiEvent::GroupNoteSaved {
-                                            thread_id: tid,
-                                            saved_at_label: format!("Đã lưu {saved_at}"),
-                                            error: None,
-                                        });
-                                    }
-                                    Err(e) => {
-                                        let _ = tx.send(crate::gui::GuiEvent::GroupNoteSaved {
-                                            thread_id: tid,
-                                            saved_at_label: String::new(),
-                                            error: Some(e.to_string()),
-                                        });
-                                    }
-                                }
-                            });
+                            let draft = self
+                                .group_note_drafts
+                                .get(d_id)
+                                .cloned()
+                                .unwrap_or_default();
+                            if let Some(tx) = WORKER_TX.get() {
+                                let _ = tx.send(WorkerCmd::SetGroupNote {
+                                    uin: self.user_uin.clone(),
+                                    thread_id: d_id.clone(),
+                                    note: draft,
+                                    now_sec: chrono::Local::now().timestamp(),
+                                    now_ms: chrono::Local::now().timestamp_millis(),
+                                });
+                            }
                         }
                     }
                 }
@@ -2813,7 +2803,9 @@ impl ZaloGuiApp {
         }
 
         if show_info_drawer {
-            if let Some((ref d_id, ref d_name, ref d_ava, d_is_group, d_msg_count, ref d_vanish)) = thread_meta {
+            if let Some((ref d_id, ref d_name, ref d_ava, d_is_group, d_msg_count, ref d_vanish)) =
+                thread_meta
+            {
                 let shared_photos: Vec<(String, String, String, String)> = self
                     .threads
                     .get(self.selected_thread_index)
@@ -2854,7 +2846,15 @@ impl ZaloGuiApp {
                     .unwrap_or_default();
 
                 // Extract shared Files / Videos from messages
-                let shared_files: Vec<(String, String, String, &'static str, Color32, String, String)> = self
+                let shared_files: Vec<(
+                    String,
+                    String,
+                    String,
+                    &'static str,
+                    Color32,
+                    String,
+                    String,
+                )> = self
                     .threads
                     .get(self.selected_thread_index)
                     .map(|t| {
@@ -2906,7 +2906,11 @@ impl ZaloGuiApp {
                                     {
                                         ("ZIP", Color32::from_rgb(217, 119, 6), "Nén")
                                     } else {
-                                        (lucide::FILE_TEXT, Color32::from_rgb(100, 116, 139), "Tập tin")
+                                        (
+                                            lucide::FILE_TEXT,
+                                            Color32::from_rgb(100, 116, 139),
+                                            "Tập tin",
+                                        )
                                     };
                                 let sub_lbl = m
                                     .link_desc
@@ -2946,12 +2950,16 @@ impl ZaloGuiApp {
                                 let raw_url = m
                                     .link_url
                                     .as_deref()
-                                    .filter(|u| u.starts_with("http://") || u.starts_with("https://"))
+                                    .filter(|u| {
+                                        u.starts_with("http://") || u.starts_with("https://")
+                                    })
                                     .or_else(|| {
                                         let txt = m.text.trim();
-                                        let pos = txt.find("https://").or_else(|| txt.find("http://"))?;
+                                        let pos =
+                                            txt.find("https://").or_else(|| txt.find("http://"))?;
                                         let after = &txt[pos..];
-                                        let end = after.find(char::is_whitespace).unwrap_or(after.len());
+                                        let end =
+                                            after.find(char::is_whitespace).unwrap_or(after.len());
                                         Some(&after[..end])
                                     })?;
                                 if crate::chat::is_zalo_photo_cdn_url(raw_url) {
@@ -2987,70 +2995,74 @@ impl ZaloGuiApp {
                             .iter()
                             .rev()
                             .filter(|m| m.is_pinned)
-                            .map(|m| (m.id.clone(), m.sender.clone(), m.text.clone(), m.time.clone()))
+                            .map(|m| {
+                                (
+                                    m.id.clone(),
+                                    m.sender.clone(),
+                                    m.text.clone(),
+                                    m.time.clone(),
+                                )
+                            })
                             .collect()
                     })
                     .unwrap_or_default();
 
-                let drawer_thread_muted = self.threads.get(self.selected_thread_index).map(|t| {
-                    (
-                        t.presentation.muted,
-                        t.unread.muted,
-                        t.unread.muted_until,
-                    )
-                });
+                let drawer_thread_muted = self
+                    .threads
+                    .get(self.selected_thread_index)
+                    .map(|t| (t.presentation.muted, t.unread.muted, t.unread.muted_until));
 
                 let mut close_drawer_requested = false;
                 let mut render_drawer_inner = |ui: &mut egui::Ui, close_req: &mut bool| {
-                        let drawer_rect = ui.max_rect();
-                        ui.set_clip_rect(drawer_rect);
-                        ui.set_max_width(drawer_w);
-                        // 0. Top Header ("Thông tin nhóm" / "Thông tin hội thoại") matching native Zalo
-                        egui::Frame::none()
-                            .fill(pal.bg_sidebar)
-                            .inner_margin(Margin::symmetric(16.0, 13.0))
-                            .show(ui, |ui| {
-                                ui.set_width(drawer_w - 32.0);
-                                ui.horizontal(|ui| {
-                                    ui.add_space(22.0);
-                                    let title_w = (ui.available_width() - 26.0).max(60.0);
-                                    ui.allocate_ui_with_layout(
-                                        Vec2::new(title_w, 22.0),
-                                        Layout::centered_and_justified(egui::Direction::LeftToRight),
-                                        |ui| {
-                                            ui.label(
-                                                RichText::new(if d_is_group {
-                                                    "Thông tin nhóm"
-                                                } else {
-                                                    "Thông tin hội thoại"
-                                                })
-                                                .size(14.5)
-                                                .color(pal.text_primary)
-                                                .strong(),
-                                            );
-                                        },
-                                    );
-                                    let close_btn = ui.add(
-                                        egui::Button::new(
-                                            RichText::new(lucide::X)
-                                                .size(13.0)
-                                                .color(pal.text_secondary),
-                                        )
-                                        .frame(false)
-                                        .min_size(Vec2::new(22.0, 22.0)),
-                                    );
-                                    if close_btn
-                                        .on_hover_cursor(CursorIcon::PointingHand)
-                                        .on_hover_text("Đóng")
-                                        .clicked()
-                                    {
-                                        *close_req = true;
-                                    }
-                                });
+                    let drawer_rect = ui.max_rect();
+                    ui.set_clip_rect(drawer_rect);
+                    ui.set_max_width(drawer_w);
+                    // 0. Top Header ("Thông tin nhóm" / "Thông tin hội thoại") matching native Zalo
+                    egui::Frame::none()
+                        .fill(pal.bg_sidebar)
+                        .inner_margin(Margin::symmetric(16.0, 13.0))
+                        .show(ui, |ui| {
+                            ui.set_width(drawer_w - 32.0);
+                            ui.horizontal(|ui| {
+                                ui.add_space(22.0);
+                                let title_w = (ui.available_width() - 26.0).max(60.0);
+                                ui.allocate_ui_with_layout(
+                                    Vec2::new(title_w, 22.0),
+                                    Layout::centered_and_justified(egui::Direction::LeftToRight),
+                                    |ui| {
+                                        ui.label(
+                                            RichText::new(if d_is_group {
+                                                "Thông tin nhóm"
+                                            } else {
+                                                "Thông tin hội thoại"
+                                            })
+                                            .size(14.5)
+                                            .color(pal.text_primary)
+                                            .strong(),
+                                        );
+                                    },
+                                );
+                                let close_btn = ui.add(
+                                    egui::Button::new(
+                                        RichText::new(lucide::X)
+                                            .size(13.0)
+                                            .color(pal.text_secondary),
+                                    )
+                                    .frame(false)
+                                    .min_size(Vec2::new(22.0, 22.0)),
+                                );
+                                if close_btn
+                                    .on_hover_cursor(CursorIcon::PointingHand)
+                                    .on_hover_text("Đóng")
+                                    .clicked()
+                                {
+                                    *close_req = true;
+                                }
                             });
-                        ui.add(egui::Separator::default().spacing(1.0));
+                        });
+                    ui.add(egui::Separator::default().spacing(1.0));
 
-                        egui::ScrollArea::vertical()
+                    egui::ScrollArea::vertical()
                             .id_salt("info_drawer_scroll")
                             .auto_shrink([false, false])
                             .show(ui, |ui| {
@@ -3175,7 +3187,7 @@ impl ZaloGuiApp {
                                     let d_is_system = !d_is_group
                                         && !d_is_cloud
                                         && (selected_is_oa
-                                            || crate::chat::is_system_or_oa_thread(d_id, &d_name));
+                                            || crate::chat::is_system_or_oa_thread(d_id, d_name));
                                     let d_is_self = !d_is_group
                                         && !d_is_cloud
                                         && !self.user_uin.is_empty()
@@ -3231,7 +3243,7 @@ impl ZaloGuiApp {
                                     ui.add_space(14.0);
 
                                     // 4 Circular Icon Action Buttons (matching native Zalo Desktop)
-                                    let now_unix_drawer = crate::login::unix_now() as i64;
+                                    let now_unix_drawer = crate::login::unix_now();
                                     let (d_pres_muted, d_unread_muted, d_unread_until) =
                                         drawer_thread_muted.unwrap_or((false, false, None));
                                     let is_muted = crate::unread::is_muted_state(
@@ -4018,12 +4030,21 @@ impl ZaloGuiApp {
                                                 .color(pal.text_primary)
                                                 .strong(),
                                         );
-                                        // Privacy toggle: LLM đọc ảnh/file (mặc định TẮT).
-                                        // Ghi DB trước, chỉ lật UI khi thành công —
-                                        // fail mà vẫn hiện BẬT là mở toang quyền đọc.
-                                        let dbp = crate::store::db_path_for_account(&self.user_uin);
-                                        let stored = crate::store::MessageStore::open(&dbp)
-                                            .map(|st| crate::thread_script::privacy_allowed(&st, &ws_id))
+                                        if !self.thread_privacy_cache.contains_key(&ws_id)
+                                            && !self.thread_privacy_loading.contains(&ws_id)
+                                        {
+                                            if let Some(tx) = WORKER_TX.get() {
+                                                self.thread_privacy_loading.insert(ws_id.clone());
+                                                let _ = tx.send(WorkerCmd::LoadThreadPrivacy {
+                                                    uin: self.user_uin.clone(),
+                                                    thread_id: ws_id.clone(),
+                                                });
+                                            }
+                                        }
+                                        let stored = self
+                                            .thread_privacy_cache
+                                            .get(&ws_id)
+                                            .copied()
                                             .unwrap_or(false);
                                         let mut cur = stored;
                                         let tog = ui.checkbox(
@@ -4031,31 +4052,13 @@ impl ZaloGuiApp {
                                             RichText::new("LLM đọc ảnh/file").size(10.5),
                                         );
                                         if tog.changed() {
-                                            // Revert UI ngay nếu không persist được —
-                                            // checkbox đã lật `cur` nhưng DB vẫn là `stored`.
-                                            let mut ok = false;
-                                            if let Ok(mut st) = crate::store::MessageStore::open(&dbp) {
-                                                let val = if cur { "true" } else { "false" };
-                                                match st.thread_kv_set(&ws_id, crate::thread_script::PRIVACY_KEY, val) {
-                                                    Ok(()) => {
-                                                        let _ = st.push_script_log(
-                                                            &ws_id,
-                                                            "privacy",
-                                                            "info",
-                                                            &format!("GUI set llm_read_attachments={cur}"),
-                                                        );
-                                                        ok = true;
-                                                    }
-                                                    Err(e) => {
-                                                        self.show_toast(format!("Lỗi lưu quyền riêng tư: {e}"));
-                                                    }
-                                                }
-                                            } else {
-                                                self.show_toast("Lỗi mở DB — quyền giữ nguyên");
-                                            }
-                                            if !ok {
-                                                // Ép frame sau đọc lại từ DB (stored), không giữ giá trị lật lỗi.
-                                                self.show_toast("Không đổi được quyền — giữ nguyên");
+                                            if let Some(tx) = WORKER_TX.get() {
+                                                self.thread_privacy_cache.insert(ws_id.clone(), cur);
+                                                let _ = tx.send(WorkerCmd::SetThreadPrivacy {
+                                                    uin: self.user_uin.clone(),
+                                                    thread_id: ws_id.clone(),
+                                                    allowed: cur,
+                                                });
                                             }
                                         }
                                         ui.with_layout(
@@ -4165,24 +4168,15 @@ impl ZaloGuiApp {
                                             .iter()
                                             .find(|t| t.id == tid)
                                             .cloned();
-                                        let tx = self.event_tx.clone();
-                                        std::thread::spawn(move || {
-                                            let db = crate::store::db_path_for_account(&uin);
-                                            // DB authoritative của acc đang dùng; mở lỗi
-                                            // → chỉ tính trên RAM snapshot.
-                                            let store =
-                                                crate::store::MessageStore::open(&db).ok();
-                                            let st =
-                                                crate::group_stats::compute_group_stats(
-                                                    store.as_ref(),
-                                                    thread_now.as_ref(),
-                                                );
-                                            let _ = tx.send(crate::gui::GuiEvent::GroupStatsReady {
-                                                thread_id: tid,
+                                        if let Some(tx) = WORKER_TX.get() {
+                                            let _ = tx.send(WorkerCmd::ComputeGroupStats {
                                                 uin,
-                                                stats: st,
+                                                thread_id: tid,
+                                                thread_snap: thread_now,
                                             });
-                                        });
+                                        } else {
+                                            self.group_stats_loading.remove(&tid);
+                                        }
                                     }
                                     if let Some((_, st)) =
                                         self.group_stats_cache.get(&ws_id)
@@ -4314,31 +4308,15 @@ impl ZaloGuiApp {
                                         if add_clicked || enter_pressed {
                                             let kw = watch_input.trim().to_string();
                                             if !kw.is_empty() {
-                                                let db =
-                                                    crate::store::db_path_for_account(&self.user_uin);
-                                                let added = crate::store::MessageStore::open(&db)
-                                                    .map(|mut s| {
-                                                        s.add_group_watch(&ws_id, &kw)
-                                                    })
-                                                    .unwrap_or(Ok(false));
-                                                match added {
-                                                    Ok(true) => {
-                                                        let list =
-                                                            crate::store::MessageStore::open(&db)
-                                                                .map(|s| {
-                                                                    s.list_group_watch(&ws_id)
-                                                                })
-                                                                .unwrap_or_default();
-                                                        self.group_watch_cache
-                                                            .insert(ws_id.clone(), list);
-                                                        watch_input.clear();
-                                                        iresp.request_focus();
-                                                    }
-                                                    _ => {
-                                                        self.show_toast(
-                                                            "Từ khóa đã có hoặc lưu thất bại",
-                                                        );
-                                                    }
+                                                if let Some(tx) = WORKER_TX.get() {
+                                                    let _ = tx.send(WorkerCmd::ModifyGroupWatch {
+                                                        uin: self.user_uin.clone(),
+                                                        thread_id: ws_id.clone(),
+                                                        keyword: kw,
+                                                        add: true,
+                                                    });
+                                                    watch_input.clear();
+                                                    iresp.request_focus();
                                                 }
                                             }
                                         }
@@ -4382,15 +4360,13 @@ impl ZaloGuiApp {
                                         });
                                     }
                                     if let Some(kw) = removed_kw {
-                                        let db = crate::store::db_path_for_account(&self.user_uin);
-                                        if let Ok(mut s) =
-                                            crate::store::MessageStore::open(&db)
-                                        {
-                                            let _ = s.remove_group_watch(&ws_id, &kw);
-                                            self.group_watch_cache.insert(
-                                                ws_id.clone(),
-                                                s.list_group_watch(&ws_id),
-                                            );
+                                        if let Some(tx) = WORKER_TX.get() {
+                                            let _ = tx.send(WorkerCmd::ModifyGroupWatch {
+                                                uin: self.user_uin.clone(),
+                                                thread_id: ws_id.clone(),
+                                                keyword: kw,
+                                                add: false,
+                                            });
                                         }
                                     }
                                     // Tin khớp mới nhất (10 tin, click nhảy tới tin dùng QuoteJump).
@@ -4486,38 +4462,15 @@ impl ZaloGuiApp {
                                         .on_hover_cursor(CursorIcon::PointingHand)
                                         .clicked()
                                     {
-                                        let uin = self.user_uin.clone();
-                                        let threads_snap = self.threads.clone();
-                                        let gid = ws_id.clone();
-                                        let tx = self.event_tx.clone();
                                         self.group_summary_pending =
                                             Some("⏳ Đang tổng hợp tóm tắt nhóm…".to_string());
-                                        std::thread::spawn(move || {
-                                            let db = crate::store::db_path_for_account(&uin);
-                                            let msg = match crate::store::MessageStore::open(&db) {
-                                                Ok(store) => {
-                                                    let gctx = crate::group_llm::build_group_context(
-                                                        &store,
-                                                        &threads_snap,
-                                                        &gid,
-                                                    );
-                                                    let p = crate::group_llm::StubProvider;
-                                                    match crate::group_llm::LlmProvider::summarize(
-                                                        &p, &gctx,
-                                                    ) {
-                                                        Ok(s) => s,
-                                                        Err(e) => e.to_string(),
-                                                    }
-                                                }
-                                                Err(_) => {
-                                                    "chưa cấu hình LLM — tính năng tóm tắt nhóm sắp có"
-                                                        .to_string()
-                                                }
-                                            };
-                                            let _ = tx.send(crate::gui::GuiEvent::GroupSummaryReady {
-                                                message: msg,
+                                        if let Some(tx) = WORKER_TX.get() {
+                                            let _ = tx.send(WorkerCmd::SummarizeGroup {
+                                                uin: self.user_uin.clone(),
+                                                thread_id: ws_id.clone(),
+                                                threads_snap: self.threads.clone(),
                                             });
-                                        });
+                                        }
                                     }
                                 });
                             let scroll_id = Id::new(("drw_sec_ext_scroll", d_id.as_str()));
@@ -5354,14 +5307,12 @@ impl ZaloGuiApp {
                                     .interact(Sense::click())
                                     .on_hover_cursor(CursorIcon::PointingHand);
                                 if del_resp.clicked() {
-                                    let uin = self.user_uin.clone();
-                                    let del_tid = d_id.clone();
-                                    std::thread::spawn(move || {
-                                        let db = crate::store::db_path_for_account(&uin);
-                                        if let Ok(mut store) = crate::store::MessageStore::open(&db) {
-                                            let _ = store.delete_thread(&del_tid);
-                                        }
-                                    });
+                                    if let Some(tx) = WORKER_TX.get() {
+                                        let _ = tx.send(WorkerCmd::DeleteLocalThread {
+                                            uin: self.user_uin.clone(),
+                                            thread_id: d_id.clone(),
+                                        });
+                                    }
                                     if let Some(th) =
                                         self.threads.iter_mut().find(|t| &t.id == d_id)
                                     {
@@ -5497,7 +5448,10 @@ impl ZaloGuiApp {
                             .show(ctx, |ui| {
                                 let dim_rect = egui::Rect::from_min_size(
                                     Pos2::new(screen.left(), top_offset),
-                                    Vec2::new((screen.width() - drawer_w * drawer_slide_t).max(0.0), avail_h),
+                                    Vec2::new(
+                                        (screen.width() - drawer_w * drawer_slide_t).max(0.0),
+                                        avail_h,
+                                    ),
                                 );
                                 ui.painter().rect_filled(
                                     dim_rect,
@@ -7677,16 +7631,20 @@ impl ZaloGuiApp {
                                                 "Đã bỏ lưu tin nhắn".into()
                                             };
                                             // Đồng bộ 2 chiều star = saved (WaveA2).
-                                            let db = crate::store::db_path_for_account(&self.user_uin);
-                                            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
-                                            if let Ok(mut st) = crate::store::MessageStore::open(&db) {
-                                                if starred2 {
-                                                    let _ = st.save_message_item(&mid2, &tid2, now);
-                                                } else {
-                                                    let _ = st.unsave_message_item(&mid2);
-                                                }
+                                            let now = std::time::SystemTime::now()
+                                                .duration_since(std::time::UNIX_EPOCH)
+                                                .map(|d| d.as_secs() as i64)
+                                                .unwrap_or(0);
+                                            if let Some(tx) = WORKER_TX.get() {
+                                                let _ = tx.send(WorkerCmd::SetSavedItem {
+                                                    uin: self.user_uin.clone(),
+                                                    thread_id: tid2,
+                                                    msg_id: mid2,
+                                                    starred: starred2,
+                                                    note_and_due: None,
+                                                    now_sec: now,
+                                                });
                                             }
-                                            self.refresh_saved_items();
                                         }
                                     }
                                     // Remote pin goes through the group-board API; the local flag is
@@ -7730,12 +7688,13 @@ impl ZaloGuiApp {
                                     }
                                 }
                                 BubbleAction::ShowEditHistory => {
-                                    let db = crate::store::db_path_for_account(&self.user_uin);
-                                    let items = crate::store::MessageStore::open_no_migrate(&db)
-                                        .map(|s| s.list_message_edits(&m.id))
-                                        .unwrap_or_default();
-                                    self.edit_history_cache.insert(m.id.clone(), items);
-                                    self.edit_history_open = Some((m.id.clone(), m.text.clone()));
+                                    if let Some(tx) = WORKER_TX.get() {
+                                        let _ = tx.send(WorkerCmd::LoadMessageEdits {
+                                            uin: self.user_uin.clone(),
+                                            msg_id: m.id.clone(),
+                                            current_text: m.text.clone(),
+                                        });
+                                    }
                                 }
                                 BubbleAction::RemindMessage => {
                                     self.open_remind_picker(&thread_id, &m);
@@ -7812,60 +7771,26 @@ impl ZaloGuiApp {
                                     time,
                                     thumb_key,
                                 } => {
-                                    let hash = crate::crypto::md5_hex(&url);
-                                    let temp_path = crate::storage_manager::ensure_media_category_dir(
-                                        &self.user_uin,
-                                        crate::storage_manager::MediaCategory::Videos,
-                                    )
-                                    .join(format!("zlite_video_{hash}.mp4"));
-                                    let is_cached = temp_path.exists()
-                                        && std::fs::metadata(&temp_path).map(|m| m.len() > 0).unwrap_or(false);
-                                    let cached_path = if is_cached { Some(temp_path.clone()) } else { None };
-
                                     self.video_player = Some(VideoPlayerModal {
                                         url: url.clone(),
                                         title,
                                         sender,
                                         time,
                                         thumb_key,
-                                        is_downloaded: is_cached,
-                                        is_downloading: !is_cached,
-                                        play_on_download: !is_cached,
-                                        cached_path,
+                                        is_downloaded: false,
+                                        is_downloading: true,
+                                        play_on_download: true,
+                                        cached_path: None,
                                     });
 
-                                    if is_cached {
-                                        let _ = open_external_url(temp_path.to_str().unwrap_or(&url));
-                                        self.show_toast("🎬 Đang phát video bằng Windows Media Player…");
-                                    } else if !url.is_empty()
-                                        && (url.starts_with("http://") || url.starts_with("https://"))
-                                    {
+                                    if crate::endpoints::validate_external_http_url(&url).is_ok() {
                                         self.show_toast("⏳ Đang tải video để phát…");
-                                        let url_clone = url.clone();
-                                        let target_path = temp_path;
-                                        std::thread::spawn(move || {
-                                            let rt = tokio::runtime::Builder::new_current_thread()
-                                                .enable_all()
-                                                .build();
-                                            if let Ok(rt) = rt {
-                                                rt.block_on(async {
-                                                    let client = reqwest::Client::builder()
-                                                        .timeout(std::time::Duration::from_secs(60))
-                                                        .build();
-                                                    if let Ok(client) = client {
-                                                        if let Ok(resp) = client.get(&url_clone).send().await {
-                                                            if resp.status().is_success() {
-                                                                if let Ok(bytes) = resp.bytes().await {
-                                                                    if !bytes.is_empty() {
-                                                                        let _ = std::fs::write(&target_path, &bytes);
-                                                                    }
-                                                                }
-                                                            }
-                                                        }
-                                                    }
-                                                });
-                                            }
-                                        });
+                                        if let Some(tx) = WORKER_TX.get() {
+                                            let _ = tx.send(WorkerCmd::DownloadVideoToCache {
+                                                uin: self.user_uin.clone(),
+                                                url,
+                                            });
+                                        }
                                     }
                                 }
                                 BubbleAction::DownloadFile { url, file_name } => {
@@ -7932,10 +7857,14 @@ impl ZaloGuiApp {
                                     self.show_toast(format!(
                                         "⏳ Đang tải thoại \"{file_name}\"…"
                                     ));
-                                    let download_dir = self.settings.download_dir.clone();
-                                    std::thread::spawn(move || {
-                                        play_voice_attachment(&url, &file_name, &msg_id, &download_dir);
-                                    });
+                                    if let Some(tx) = WORKER_TX.get() {
+                                        let _ = tx.send(WorkerCmd::PlayVoiceAttachment {
+                                            url,
+                                            file_name,
+                                            msg_id,
+                                            uin: self.user_uin.clone(),
+                                        });
+                                    }
                                 }
                                 BubbleAction::Translate => {
                                     // Đã dịch rồi → ẩn bản dịch.
@@ -8477,10 +8406,12 @@ impl ZaloGuiApp {
                                 });
                             });
                         if let Some(cid) = cancel_sched_id {
-                            let db = crate::store::db_path_for_account(&self.user_uin);
-                            let _ = crate::scheduler::cancel_scheduled_message(&db, cid);
-                            self.refresh_scheduled_items();
-                            self.show_toast("Đã hủy tin nhắn hẹn giờ");
+                            if let Some(tx) = WORKER_TX.get() {
+                                let _ = tx.send(WorkerCmd::SchedulerOp {
+                                    uin: self.user_uin.clone(),
+                                    op: super::worker::SchedulerAction::Cancel { id: cid },
+                                });
+                            }
                         }
                         if open_sched_mgr {
                             self.schedule_modal_open = true;
@@ -8547,7 +8478,7 @@ impl ZaloGuiApp {
                                 let area_w = (screen.right() - area_left - 8.0).max(120.0);
                                 let quick_h = (drop_split_y - area_top - 6.0).max(80.0);
                                 let prev_h = (screen.bottom() - drop_split_y - 10.0).max(70.0);
-                                let in_quick = live_drag_ptr.map_or(true, |p| p.y < drop_split_y);
+                                let in_quick = live_drag_ptr.is_none_or(|p| p.y < drop_split_y);
                                 let overlay_bg = if pal.is_dark {
                                     Color32::from_rgba_unmultiplied(24, 28, 35, 228)
                                 } else {
@@ -8638,7 +8569,7 @@ impl ZaloGuiApp {
                             }
 
                             if !dropped.is_empty() {
-                                let quick_send = live_drag_ptr.map_or(true, |p| p.y < drop_split_y);
+                                let quick_send = live_drag_ptr.is_none_or(|p| p.y < drop_split_y);
                                 if quick_send {
                                     let active_tid = self
                                         .threads
@@ -9618,15 +9549,13 @@ impl ZaloGuiApp {
                     });
                 });
             if confirmed_delete {
-                let uin = self.user_uin.clone();
-                let tid_bg = del_tid.clone();
-                std::thread::spawn(move || {
-                    let db = crate::store::db_path_for_account(&uin);
-                    if let Ok(mut store) = crate::store::MessageStore::open(&db) {
-                        let _ = store.delete_thread(&tid_bg);
-                    }
-                });
-                if let Some(pos) = self.threads.iter().position(|t| t.id == del_tid).or_else(|| {
+                if let Some(tx) = WORKER_TX.get() {
+                    let _ = tx.send(WorkerCmd::DeleteLocalThread {
+                        uin: self.user_uin.clone(),
+                        thread_id: del_tid.clone(),
+                    });
+                }
+                if let Some(pos) = self.threads.iter().position(|t| t.id == del_tid).or({
                     if del_idx < self.threads.len() {
                         Some(del_idx)
                     } else {
@@ -9732,15 +9661,13 @@ impl ZaloGuiApp {
                     });
                 });
             if confirmed_leave {
-                let uin = self.user_uin.clone();
-                let tid_bg = del_tid.clone();
-                std::thread::spawn(move || {
-                    let db = crate::store::db_path_for_account(&uin);
-                    if let Ok(mut store) = crate::store::MessageStore::open(&db) {
-                        let _ = store.delete_thread(&tid_bg);
-                    }
-                });
-                if let Some(pos) = self.threads.iter().position(|t| t.id == del_tid).or_else(|| {
+                if let Some(tx) = WORKER_TX.get() {
+                    let _ = tx.send(WorkerCmd::DeleteLocalThread {
+                        uin: self.user_uin.clone(),
+                        thread_id: del_tid.clone(),
+                    });
+                }
+                if let Some(pos) = self.threads.iter().position(|t| t.id == del_tid).or({
                     if del_idx < self.threads.len() {
                         Some(del_idx)
                     } else {
@@ -9748,7 +9675,8 @@ impl ZaloGuiApp {
                     }
                 }) {
                     self.threads.remove(pos);
-                    if self.selected_thread_index >= self.threads.len() && !self.threads.is_empty() {
+                    if self.selected_thread_index >= self.threads.len() && !self.threads.is_empty()
+                    {
                         self.selected_thread_index = self.threads.len() - 1;
                     }
                 }
@@ -9763,1640 +9691,6 @@ impl ZaloGuiApp {
             }
             if close_confirm || ctx.input(|i| i.key_pressed(Key::Escape)) {
                 self.pending_leave_group = None;
-            }
-        }
-    }
-    /// Tab Scripts trong drawer hội thoại: list script + editor + panel log/output.
-    fn render_script_tab(&mut self, ui: &mut egui::Ui, pal: &ThemePalette, thread_id: &str) {
-        let tid = thread_id.to_string();
-        ui.horizontal(|ui| {
-            ui.label(
-                RichText::new("⚙️ Scripts")
-                    .size(12.5)
-                    .color(pal.text_primary)
-                    .strong(),
-            );
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                // 2 tab nhỏ: Danh sách / Soạn thảo.
-                let list_btn = egui::Button::new(
-                    RichText::new("Danh sách").size(10.5).color(if self.script_tab == 0 {
-                        pal.primary_hover
-                    } else {
-                        pal.text_muted
-                    }),
-                )
-                .fill(Color32::TRANSPARENT)
-                .frame(false);
-                if ui
-                    .add(list_btn)
-                    .on_hover_cursor(CursorIcon::PointingHand)
-                    .clicked()
-                {
-                    self.script_tab = 0;
-                    self.script_editing_id = None;
-                }
-                ui.label(RichText::new("·").size(10.5).color(pal.text_muted));
-                let edit_btn = egui::Button::new(
-                    RichText::new("＋ Mới").size(10.5).color(if self.script_tab == 1 {
-                        pal.primary_hover
-                    } else {
-                        pal.text_muted
-                    }),
-                )
-                .fill(Color32::TRANSPARENT)
-                .frame(false);
-                if ui
-                    .add(edit_btn)
-                    .on_hover_cursor(CursorIcon::PointingHand)
-                    .on_hover_text("Soạn script mới")
-                    .clicked()
-                {
-                    self.script_tab = 1;
-                    self.script_editing_id = None;
-                    self.script_name_draft.clear();
-                    self.script_trigger_draft = "manual".to_string();
-                    self.script_arg_draft.clear();
-                    self.script_code_draft.clear();
-                }
-            });
-        });
-        ui.add_space(4.0);
-        if self.script_tab == 1 {
-            self.render_script_editor(ui, pal, &tid);
-            return;
-        }
-        // ── List scripts của thread (nạp off-UI-thread qua GuiEvent, cache theo thread) ──
-        if !self.script_list_cache.contains_key(&tid) && !self.script_loading_threads.contains(&tid) {
-            self.script_loading_threads.insert(tid.clone());
-            let tid_bg = tid.clone();
-            let uin_bg = self.user_uin.clone();
-            let tx_bg = self.event_tx.clone();
-            std::thread::spawn(move || {
-                let db = crate::store::db_path_for_account(&uin_bg);
-                let (scripts, logs) = crate::store::MessageStore::open(&db)
-                    .map(|s| (s.list_thread_scripts(&tid_bg), s.list_script_logs(&tid_bg, 30)))
-                    .unwrap_or_default();
-                let _ = tx_bg.send(crate::gui::GuiEvent::ThreadScriptsLoaded {
-                    thread_id: tid_bg,
-                    scripts,
-                    logs,
-                });
-            });
-        }
-        let scripts = self.script_list_cache.get(&tid).cloned().unwrap_or_default();
-        ui.horizontal_wrapped(|ui| {
-            ui.label(
-                RichText::new(format!("{} script", scripts.len()))
-                    .size(11.0)
-                    .color(pal.text_muted),
-            );
-            for (tpl_id, tpl_label, _, _) in crate::thread_script::builtin_templates() {
-                let b = egui::Button::new(
-                    RichText::new(tpl_label).size(10.0).color(pal.primary_hover),
-                )
-                .fill(pal.soft_tint(pal.primary))
-                .stroke(Stroke::new(1.0_f32, pal.soft_stroke(pal.primary)))
-                .rounding(Rounding::same(6.0));
-                if ui
-                    .add(b)
-                    .on_hover_cursor(CursorIcon::PointingHand)
-                    .on_hover_text(format!("Tạo script từ mẫu {tpl_id}"))
-                    .clicked()
-                {
-                    if let Some((code, trig)) =
-                        crate::thread_script::builtin_template_code(tpl_id)
-                    {
-                        let name = tpl_label.to_string();
-                        let tid_bg = tid.clone();
-                        let uin_bg = self.user_uin.clone();
-                        let tx_bg = self.event_tx.clone();
-                        let code_bg = code.to_string();
-                        let trig_str = trig.to_string();
-                        let label_bg = tpl_label.to_string();
-                        std::thread::spawn(move || {
-                            let db = crate::store::db_path_for_account(&uin_bg);
-                            let (trig_main, trig_arg) =
-                                if let Some(mins) = trig_str.strip_prefix("on_interval_") {
-                                    ("on_interval".to_string(), mins.to_string())
-                                } else {
-                                    (trig_str, String::new())
-                                };
-                            let ok = crate::store::MessageStore::open(&db)
-                                .and_then(|mut store| {
-                                    store.save_thread_script(
-                                        &tid_bg, &name, &code_bg, &trig_main, &trig_arg, true,
-                                    )
-                                })
-                                .map(|id| id > 0)
-                                .unwrap_or(false);
-                            let _ = tx_bg.send(crate::gui::GuiEvent::ThreadScriptSaved {
-                                thread_id: tid_bg,
-                                close_editor: false,
-                                ok,
-                                toast: Some(if ok {
-                                    format!("Đã tạo script từ mẫu {label_bg}")
-                                } else {
-                                    "⚠️ Tạo script thất bại (lỗi DB)".to_string()
-                                }),
-                                logs: None,
-                            });
-                        });
-                    }
-                }
-            }
-        });
-        ui.add_space(4.0);
-        if self.script_loading_threads.contains(&tid) && scripts.is_empty() {
-            ui.horizontal(|ui| {
-                ui.spinner();
-                ui.label(
-                    RichText::new("Đang tải script…")
-                        .size(11.0)
-                        .color(pal.text_muted),
-                );
-            });
-        } else if scripts.is_empty() {
-            ui.label(
-                RichText::new("Chưa có script. Bấm ＋ Mới hoặc chọn 1 mẫu ở trên.")
-                    .size(11.0)
-                    .color(pal.text_muted),
-            );
-        }
-        let mut toggle_req: Option<(i64, bool)> = None;
-        let mut edit_req: Option<crate::thread_script::ThreadScript> = None;
-        let mut del_req: Option<i64> = None;
-        let mut run_req: Option<crate::thread_script::ThreadScript> = None;
-        for s in &scripts {
-            ui.horizontal(|ui| {
-                // Toggle bật/tắt.
-                let mut on = s.enabled;
-                if ui.checkbox(&mut on, "").changed() {
-                    toggle_req = Some((s.id, on));
-                }
-                let name_txt = if s.enabled {
-                    RichText::new(&s.name).size(11.0).color(pal.text_primary).strong()
-                } else {
-                    RichText::new(&s.name).size(11.0).color(pal.text_muted)
-                };
-                ui.label(name_txt);
-                ui.label(
-                    RichText::new(format!("· {}", s.trigger))
-                        .size(10.0)
-                        .color(pal.text_muted),
-                );
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui
-                        .add(
-                            egui::Button::new(
-                                RichText::new("✕").size(10.5).color(pal.text_muted),
-                            )
-                            .fill(Color32::TRANSPARENT)
-                            .frame(false),
-                        )
-                        .on_hover_cursor(CursorIcon::PointingHand)
-                        .on_hover_text("Xóa script")
-                        .clicked()
-                    {
-                        del_req = Some(s.id);
-                    }
-                    if ui
-                        .add(
-                            egui::Button::new(
-                                RichText::new("▶ Chạy thử")
-                                    .size(10.0)
-                                    .color(pal.primary_hover),
-                            )
-                            .fill(Color32::TRANSPARENT)
-                            .frame(false),
-                        )
-                        .on_hover_cursor(CursorIcon::PointingHand)
-                        .on_hover_text("Chạy ngay + hiện output")
-                        .clicked()
-                    {
-                        run_req = Some(s.clone());
-                    }
-                    if ui
-                        .add(
-                            egui::Button::new(
-                                RichText::new("Sửa").size(10.0).color(pal.primary_hover),
-                            )
-                            .fill(Color32::TRANSPARENT)
-                            .frame(false),
-                        )
-                        .on_hover_cursor(CursorIcon::PointingHand)
-                        .clicked()
-                    {
-                        edit_req = Some(s.clone());
-                    }
-                });
-            });
-        }
-        if let Some((id, on)) = toggle_req {
-            let tid_bg = tid.clone();
-            let uin_bg = self.user_uin.clone();
-            let tx_bg = self.event_tx.clone();
-            std::thread::spawn(move || {
-                let db = crate::store::db_path_for_account(&uin_bg);
-                let ok = crate::store::MessageStore::open(&db)
-                    .and_then(|mut store| store.set_thread_script_enabled(id, on))
-                    .is_ok();
-                let _ = tx_bg.send(crate::gui::GuiEvent::ThreadScriptSaved {
-                    thread_id: tid_bg,
-                    close_editor: false,
-                    ok,
-                    toast: None,
-                    logs: None,
-                });
-            });
-        }
-        if let Some(s) = edit_req {
-            self.script_tab = 1;
-            self.script_editing_id = Some(s.id);
-            self.script_name_draft = s.name;
-            self.script_trigger_draft = s.trigger;
-            self.script_arg_draft = s.trigger_arg;
-            self.script_code_draft = s.code;
-            self.script_output.clear();
-        }
-        if let Some(id) = del_req {
-            let tid_bg = tid.clone();
-            let uin_bg = self.user_uin.clone();
-            let tx_bg = self.event_tx.clone();
-            std::thread::spawn(move || {
-                let db = crate::store::db_path_for_account(&uin_bg);
-                let ok = crate::store::MessageStore::open(&db)
-                    .and_then(|mut store| store.delete_thread_script(id, &tid_bg))
-                    .is_ok();
-                let _ = tx_bg.send(crate::gui::GuiEvent::ThreadScriptSaved {
-                    thread_id: tid_bg,
-                    close_editor: false,
-                    ok,
-                    toast: Some(if ok {
-                        "Đã xóa script".to_string()
-                    } else {
-                        "⚠️ Xóa script thất bại".to_string()
-                    }),
-                    logs: None,
-                });
-            });
-        }
-        if let Some(s) = run_req {
-            let uin_bg = self.user_uin.clone();
-            let snapshot = self.threads.clone();
-            let tid_bg = tid.clone();
-            let tx_bg = self.event_tx.clone();
-            self.script_output = "⏳ Đang chạy thử script…".to_string();
-            std::thread::spawn(move || {
-                let db = crate::store::db_path_for_account(&uin_bg);
-                let ev = crate::thread_script::ScriptEvent::test();
-                let (output, outbox, toasts, is_group) =
-                    match crate::thread_script::run_script(&db, &snapshot, &tid_bg, &s, &ev) {
-                        Ok(out) => {
-                            let is_group = snapshot
-                                .iter()
-                                .find(|t| t.id == tid_bg)
-                                .map(|t| t.is_group)
-                                .unwrap_or(false);
-                            let mut shown = out.output.clone();
-                            if !out.outbox.is_empty() {
-                                shown.push_str(&format!(
-                                    "\n📤 {} tin đã xếp hàng gửi",
-                                    out.outbox.len()
-                                ));
-                            }
-                            if shown.trim().is_empty() {
-                                shown = "(chạy xong, không có output)".to_string();
-                            }
-                            (shown, out.outbox, out.toasts, is_group)
-                        }
-                        Err(e) => {
-                            crate::thread_script::persist_error_log(
-                                &db,
-                                &tid_bg,
-                                &s.name,
-                                &e.to_string(),
-                            );
-                            (format!("❌ {e}"), Vec::new(), Vec::new(), false)
-                        }
-                    };
-                let logs = crate::store::MessageStore::open(&db)
-                    .map(|st| st.list_script_logs(&tid_bg, 30))
-                    .unwrap_or_default();
-                let _ = tx_bg.send(crate::gui::GuiEvent::ThreadScriptRunResult {
-                    thread_id: tid_bg,
-                    output,
-                    outbox,
-                    toasts,
-                    is_group,
-                    logs,
-                });
-            });
-        }
-        if !self.script_output.trim().is_empty() {
-            ui.add_space(6.0);
-            ui.label(
-                RichText::new("Output").size(11.0).color(pal.text_primary).strong(),
-            );
-            ui.label(
-                RichText::new(self.script_output.clone())
-                    .size(11.0)
-                    .color(pal.text_secondary),
-            );
-        }
-        ui.add_space(6.0);
-        ui.horizontal(|ui| {
-            ui.label(
-                RichText::new("Log chạy").size(11.0).color(pal.text_primary).strong(),
-            );
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui
-                    .add(
-                        egui::Button::new(
-                            RichText::new("Xóa log").size(10.0).color(pal.text_muted),
-                        )
-                        .fill(Color32::TRANSPARENT)
-                        .frame(false),
-                    )
-                    .on_hover_cursor(CursorIcon::PointingHand)
-                    .clicked()
-                {
-                    let tid_bg = tid.clone();
-                    let uin_bg = self.user_uin.clone();
-                    let tx_bg = self.event_tx.clone();
-                    std::thread::spawn(move || {
-                        let db = crate::store::db_path_for_account(&uin_bg);
-                        let ok = crate::store::MessageStore::open(&db)
-                            .and_then(|mut store| store.clear_script_logs(&tid_bg))
-                            .is_ok();
-                        let _ = tx_bg.send(crate::gui::GuiEvent::ThreadScriptSaved {
-                            thread_id: tid_bg,
-                            close_editor: false,
-                            ok,
-                            toast: Some("Đã xóa log script".to_string()),
-                            logs: Some(Vec::new()),
-                        });
-                    });
-                }
-            });
-        });
-        let logs = self.script_logs_cache.get(&tid).cloned().unwrap_or_default();
-        if logs.is_empty() {
-            ui.label(
-                RichText::new("Chưa có log.").size(11.0).color(pal.text_muted),
-            );
-        } else {
-            for l in logs.iter().take(30) {
-                let icon = if l.level == "error" { "❌" } else { "·" };
-                let line = format!("{} [{}] {}", icon, l.name, l.msg);
-                let preview: String = line.chars().take(120).collect();
-                ui.label(
-                    RichText::new(preview).size(10.5).color(if l.level == "error" {
-                        Color32::from_rgb(200, 90, 90)
-                    } else {
-                        pal.text_muted
-                    }),
-                );
-            }
-        }
-    }
-
-    /// Editor soạn script: tên + trigger + code + nút Lưu/Chạy thử/Xóa.
-    fn render_script_editor(&mut self, ui: &mut egui::Ui, pal: &ThemePalette, thread_id: &str) {
-        let tid = thread_id.to_string();
-        ui.label(
-            RichText::new(if self.script_editing_id.is_some() {
-                "Sửa script"
-            } else {
-                "Script mới"
-            })
-            .size(12.0)
-            .color(pal.text_primary)
-            .strong(),
-        );
-        ui.add_space(4.0);
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("Tên").size(11.0).color(pal.text_secondary));
-            ui.add(
-                egui::TextEdit::singleline(&mut self.script_name_draft)
-                    .hint_text("vd. tổng-hợp-ngày")
-                    .desired_width(ui.available_width())
-                    .margin(Margin::symmetric(6.0, 3.0)),
-            );
-        });
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("Trigger").size(11.0).color(pal.text_secondary));
-            egui::ComboBox::from_id_salt("script_trigger_combo")
-                .selected_text(self.script_trigger_draft.clone())
-                .show_ui(ui, |ui| {
-                    for opt in ["manual", "on_message", "on_interval", "on_keyword"] {
-                        ui.selectable_value(
-                            &mut self.script_trigger_draft,
-                            opt.to_string(),
-                            opt,
-                        );
-                    }
-                });
-            if self.script_trigger_draft == "on_interval"
-                || self.script_trigger_draft == "on_keyword"
-            {
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.script_arg_draft)
-                        .hint_text(if self.script_trigger_draft == "on_interval" {
-                            "phút (vd. 60)"
-                        } else {
-                            "từ khóa (vd. deadline)"
-                        })
-                        .desired_width(90.0)
-                        .margin(Margin::symmetric(6.0, 3.0)),
-                );
-            }
-        });
-        // Gợi ý trigger đầy đủ cho on_interval_N (UX viết tay dạng rút gọn vẫn parse được).
-        if self.script_trigger_draft.starts_with("on_interval_") {
-            ui.label(
-                RichText::new("Gợi ý: dùng Trigger = on_interval + ô phút bên cạnh.")
-                    .size(10.0)
-                    .color(pal.text_muted),
-            );
-        }
-        ui.add_space(4.0);
-        let code_resp = ui.add(
-            egui::TextEdit::multiline(&mut self.script_code_draft)
-                .hint_text("// rhai: get_messages(thread_id, 50), thread_stats(thread_id), kv_get/kv_set, send_queued(thread_id, text), toast(msg), log(msg)")
-                .desired_rows(12)
-                .desired_width(f32::INFINITY)
-                .code_editor()
-                .margin(Margin::symmetric(6.0, 4.0)),
-        );
-        let _ = code_resp;
-        ui.add_space(4.0);
-        let mut save_req = false;
-        let mut test_req = false;
-        ui.horizontal(|ui| {
-            if ui
-                .add(
-                    egui::Button::new(
-                        RichText::new("💾 Lưu").size(11.0).color(pal.primary_hover),
-                    )
-                    .fill(pal.soft_tint(pal.primary))
-                    .stroke(Stroke::new(1.0_f32, pal.soft_stroke(pal.primary)))
-                    .rounding(Rounding::same(6.0)),
-                )
-                .on_hover_cursor(CursorIcon::PointingHand)
-                .clicked()
-            {
-                save_req = true;
-            }
-            if ui
-                .add(
-                    egui::Button::new(
-                        RichText::new("▶ Chạy thử").size(11.0).color(pal.primary_hover),
-                    )
-                    .fill(Color32::TRANSPARENT)
-                    .stroke(Stroke::new(1.0_f32, pal.border))
-                    .rounding(Rounding::same(6.0)),
-                )
-                .on_hover_cursor(CursorIcon::PointingHand)
-                .clicked()
-            {
-                test_req = true;
-            }
-            if self.script_editing_id.is_some()
-                && ui
-                    .add(
-                        egui::Button::new(
-                            RichText::new("✕ Xóa").size(11.0).color(pal.text_muted),
-                        )
-                        .fill(Color32::TRANSPARENT)
-                        .frame(false),
-                    )
-                    .on_hover_cursor(CursorIcon::PointingHand)
-                    .clicked()
-            {
-                if let Some(id) = self.script_editing_id {
-                    let tid_bg = tid.clone();
-                    let uin_bg = self.user_uin.clone();
-                    let tx_bg = self.event_tx.clone();
-                    std::thread::spawn(move || {
-                        let db = crate::store::db_path_for_account(&uin_bg);
-                        let ok = crate::store::MessageStore::open(&db)
-                            .and_then(|mut store| store.delete_thread_script(id, &tid_bg))
-                            .is_ok();
-                        let _ = tx_bg.send(crate::gui::GuiEvent::ThreadScriptSaved {
-                            thread_id: tid_bg,
-                            close_editor: true,
-                            ok,
-                            toast: Some("Đã xóa script".to_string()),
-                            logs: None,
-                        });
-                    });
-                } else {
-                    self.script_tab = 0;
-                    self.script_editing_id = None;
-                }
-            }
-            if ui
-                .add(
-                    egui::Button::new(
-                        RichText::new("← Danh sách").size(11.0).color(pal.text_muted),
-                    )
-                    .fill(Color32::TRANSPARENT)
-                    .frame(false),
-                )
-                .on_hover_cursor(CursorIcon::PointingHand)
-                .clicked()
-            {
-                self.script_tab = 0;
-                self.script_editing_id = None;
-            }
-        });
-        if save_req {
-            if self.script_name_draft.trim().is_empty() {
-                self.show_toast("⚠️ Nhập tên script trước khi lưu");
-            } else if self.script_code_draft.trim().is_empty() {
-                self.show_toast("⚠️ Script rỗng — chưa lưu");
-            } else {
-                let uin_bg = self.user_uin.clone();
-                let tid_bg = tid.clone();
-                let edit_id = self.script_editing_id;
-                let s_name = self.script_name_draft.clone();
-                let s_code = self.script_code_draft.clone();
-                let s_trig = self.script_trigger_draft.clone();
-                let s_arg = self.script_arg_draft.clone();
-                let tx_bg = self.event_tx.clone();
-                std::thread::spawn(move || {
-                    let db = crate::store::db_path_for_account(&uin_bg);
-                    let ok = crate::store::MessageStore::open(&db)
-                        .map(|mut store| {
-                            if let Some(id) = edit_id {
-                                store
-                                    .update_thread_script(
-                                        id, &tid_bg, &s_name, &s_code, &s_trig, &s_arg, true,
-                                    )
-                                    .unwrap_or(false)
-                            } else {
-                                store
-                                    .save_thread_script(
-                                        &tid_bg, &s_name, &s_code, &s_trig, &s_arg, true,
-                                    )
-                                    .map(|new_id| new_id > 0)
-                                    .unwrap_or(false)
-                            }
-                        })
-                        .unwrap_or(false);
-                    let _ = tx_bg.send(crate::gui::GuiEvent::ThreadScriptSaved {
-                        thread_id: tid_bg,
-                        close_editor: ok,
-                        ok,
-                        toast: Some(if ok {
-                            "Đã lưu script".to_string()
-                        } else {
-                            "⚠️ Lưu thất bại (lỗi DB)".to_string()
-                        }),
-                        logs: None,
-                    });
-                });
-            }
-        }
-        if test_req {
-            let uin_bg = self.user_uin.clone();
-            let snapshot = self.threads.clone();
-            let tid_bg = tid.clone();
-            let tx_bg = self.event_tx.clone();
-            let probe = crate::thread_script::ThreadScript {
-                id: self.script_editing_id.unwrap_or(0),
-                thread_id: tid.clone(),
-                name: if self.script_name_draft.trim().is_empty() {
-                    "chạy-thử".to_string()
-                } else {
-                    self.script_name_draft.clone()
-                },
-                code: self.script_code_draft.clone(),
-                trigger: self.script_trigger_draft.clone(),
-                trigger_arg: self.script_arg_draft.clone(),
-                enabled: true,
-                created_at: 0,
-                updated_at: 0,
-            };
-            self.script_output = "⏳ Đang chạy thử script…".to_string();
-            std::thread::spawn(move || {
-                let db = crate::store::db_path_for_account(&uin_bg);
-                let ev = crate::thread_script::ScriptEvent::test();
-                let (output, outbox, toasts, is_group) =
-                    match crate::thread_script::run_script(&db, &snapshot, &tid_bg, &probe, &ev) {
-                        Ok(out) => {
-                            let is_group = snapshot
-                                .iter()
-                                .find(|t| t.id == tid_bg)
-                                .map(|t| t.is_group)
-                                .unwrap_or(false);
-                            let mut shown = out.output.clone();
-                            if !out.outbox.is_empty() {
-                                shown.push_str(&format!(
-                                    "\n📤 {} tin đã xếp hàng gửi",
-                                    out.outbox.len()
-                                ));
-                            }
-                            if shown.trim().is_empty() {
-                                shown = "(chạy xong, không có output)".to_string();
-                            }
-                            (shown, out.outbox, out.toasts, is_group)
-                        }
-                        Err(e) => {
-                            crate::thread_script::persist_error_log(
-                                &db,
-                                &tid_bg,
-                                &probe.name,
-                                &e.to_string(),
-                            );
-                            (format!("❌ {e}"), Vec::new(), Vec::new(), false)
-                        }
-                    };
-                let logs = crate::store::MessageStore::open(&db)
-                    .map(|st| st.list_script_logs(&tid_bg, 30))
-                    .unwrap_or_default();
-                let _ = tx_bg.send(crate::gui::GuiEvent::ThreadScriptRunResult {
-                    thread_id: tid_bg,
-                    output,
-                    outbox,
-                    toasts,
-                    is_group,
-                    logs,
-                });
-            });
-        }
-        if !self.script_output.trim().is_empty() {
-            ui.add_space(6.0);
-            ui.label(
-                RichText::new("Output").size(11.0).color(pal.text_primary).strong(),
-            );
-            ui.label(
-                RichText::new(self.script_output.clone())
-                    .size(11.0)
-                    .color(pal.text_secondary),
-            );
-        }
-    }
-
-}
-
-/// Highlight the exact resolved row and optionally center it in the message viewport.
-fn render_quote_target(ui: &egui::Ui, rect: egui::Rect, scroll_pending: bool, color: Color32) {
-    ui.painter().rect_stroke(
-        rect.expand(2.0),
-        Rounding::same(8.0),
-        Stroke::new(2.0_f32, color),
-    );
-    if scroll_pending {
-        ui.scroll_to_rect(rect, Some(Align::Center));
-    }
-    ui.ctx()
-        .request_repaint_after(std::time::Duration::from_millis(100));
-}
-
-/// Download a voice/audio attachment to the OS temp dir and open it with the default
-/// player. Runs on a plain thread (called from the `PlayVoice` dispatch): never blocks
-/// the UI, never panics on network/OS errors — worst case the file is cached for "Lưu về máy".
-fn play_voice_attachment(url: &str, file_name: &str, msg_id: &str, download_dir: &str) {
-    let clean = crate::chat::resolve_attachment_file_name(Some(file_name), file_name, url);
-    let bytes = std::thread::scope(|s| {
-        s.spawn(|| {
-            tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .ok()
-                .and_then(|rt| {
-                    rt.block_on(async {
-                        let client = reqwest::Client::builder()
-                            .timeout(std::time::Duration::from_secs(25))
-                            .build()
-                            .ok()?;
-                        let resp = client.get(url).send().await.ok()?;
-                        if !resp.status().is_success() {
-                            return None;
-                        }
-                        resp.bytes().await.ok().map(|b| b.to_vec())
-                    })
-                })
-        })
-        .join()
-        .ok()
-        .flatten()
-    });
-    let Some(bytes) = bytes else { return };
-    if bytes.is_empty() || bytes.len() > 16 * 1024 * 1024 {
-        return;
-    }
-    let _ = download_dir;
-    let uin = crate::account_manager::active_uin();
-    let mut path = crate::storage_manager::ensure_media_category_dir(
-        &uin,
-        crate::storage_manager::MediaCategory::Voices,
-    );
-    let safe_name = if clean.is_empty() {
-        format!("voice_{msg_id}.m4a")
-    } else {
-        format!("voice_{msg_id}_{clean}")
-    };
-    path.push(safe_name);
-    if std::fs::write(&path, &bytes).is_err() {
-        return;
-    }
-    #[cfg(target_os = "windows")]
-    {
-        // Không dùng `cmd /C start`: cmd diễn giải `&` trong tên file thành
-        // toán tử shell (`a&calc&b.mp3` → chạy `calc`). ShellExecuteW mở file
-        // trực tiếp, coi path là target chứ không parse shell syntax.
-        #[link(name = "shell32")]
-        extern "system" {
-            fn ShellExecuteW(
-                hwnd: *mut std::ffi::c_void,
-                lp_operation: *const u16,
-                lp_file: *const u16,
-                lp_parameters: *const u16,
-                lp_directory: *const u16,
-                n_show_cmd: i32,
-            ) -> isize;
-        }
-        let op: Vec<u16> = "open\0".encode_utf16().collect();
-        let path_s = path.display().to_string();
-        let mut file: Vec<u16> = path_s.encode_utf16().collect();
-        file.push(0);
-        unsafe {
-            ShellExecuteW(
-                std::ptr::null_mut(),
-                op.as_ptr(),
-                file.as_ptr(),
-                std::ptr::null(),
-                std::ptr::null(),
-                5, // SW_SHOW
-            );
-        }
-    }
-    #[cfg(target_os = "macos")]
-    {
-        let _ = std::process::Command::new("open").arg(&path).spawn();
-    }
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-    {
-        let _ = std::process::Command::new("xdg-open").arg(&path).spawn();
-    }
-}
-
-
-#[derive(Debug, Clone)]
-pub(crate) struct MentionCandidate {
-    #[allow(dead_code)]
-    pub id: String,
-    pub name: String,
-    pub avatar: Option<String>,
-    pub role: String,
-    pub is_all: bool,
-}
-
-pub(crate) fn extract_active_mention_query(text: &str) -> Option<(usize, &str)> {
-    let at_idx = text.rfind('@')?;
-    if at_idx > 0 {
-        let prev_char = text[..at_idx].chars().next_back()?;
-        if !prev_char.is_whitespace()
-            && !matches!(prev_char, '(' | '[' | '{' | '"' | '\'' | '<' | '`')
-        {
-            return None;
-        }
-    }
-    let after = &text[at_idx + 1..];
-    if after.contains('\n') || after.contains('\r') || after.contains(';') {
-        return None;
-    }
-    if after.split_whitespace().count() > 3 {
-        return None;
-    }
-    Some((at_idx, after))
-}
-
-impl ZaloGuiApp {
-    /// Bắt đầu thu mic (nút 🎤). Lỗi mic/quyền → toast thân thiện, không crash.
-    pub(super) fn toggle_voice_recording(&mut self) {
-        if self.voice_recorder.is_some() {
-            return;
-        }
-        match crate::audio::VoiceRecorder::start() {
-            Ok(rec) => {
-                self.voice_recorder = Some(rec);
-                self.show_toast("🔴 Đang thu — bấm Gửi thoại để gửi, X để hủy");
-            }
-            Err(e) => {
-                self.show_toast(format!("Không thu được: {e}"));
-            }
-        }
-    }
-
-    /// Dừng thu, encode MP3 rồi gửi qua worker (nút Gửi thoại / bấm mic lần nữa).
-    pub(super) fn finish_voice_recording(&mut self, thread_id: &str, is_group: bool) {
-        let Some(rec) = self.voice_recorder.take() else {
-            return;
-        };
-        match rec.stop_and_encode() {
-            Ok(record) => {
-                self.show_toast(format!(
-                    "⏳ Đang gửi thoại ({}s)…",
-                    record.duration_secs
-                ));
-                match WORKER_TX.get() {
-                    Some(tx) => {
-                        // Gửi thất bại (kênh đóng) → dọn ngay, không để file mồ côi.
-                        if tx
-                            .send(WorkerCmd::SendVoice {
-                                to_id: thread_id.to_string(),
-                                is_group,
-                                voice_path: record.path.clone(),
-                                voice_dir: record.dir.clone(),
-                                mime: record.mime.clone(),
-                                duration_secs: record.duration_secs,
-                            })
-                            .is_err()
-                        {
-                            record.cleanup();
-                            self.show_toast("Không gửi được thoại: kênh worker đã đóng");
-                        }
-                    }
-                    None => {
-                        record.cleanup();
-                        self.show_toast("Không gửi được thoại: worker chưa sẵn sàng");
-                    }
-                }
-            }
-            Err(e) => {
-                self.show_toast(format!("Không gửi được thoại: {e}"));
-            }
-        }
-    }
-
-    pub(super) fn render_mention_suggestion_popover(
-        &mut self,
-        ctx: &egui::Context,
-        composer_rect: Rect,
-        candidates: &[MentionCandidate],
-        selected_idx: usize,
-        pal: &ThemePalette,
-    ) -> Option<String> {
-        if candidates.is_empty() {
-            return None;
-        }
-
-        let max_visible = 6;
-        let item_h = 36.0_f32;
-        let header_h = 28.0_f32;
-        let footer_h = 24.0_f32;
-        let visible_items = candidates.len().min(max_visible);
-        let content_h = (visible_items as f32 * item_h) + header_h + footer_h + 16.0;
-        let raw_comp_w = composer_rect.width();
-        let popover_w = if raw_comp_w.is_finite() {
-            raw_comp_w.clamp(280.0, 380.0_f32.max(280.0))
-        } else {
-            320.0
-        };
-        let pos = Pos2::new(
-            composer_rect.left() + 8.0,
-            (composer_rect.top() - content_h - 4.0).max(48.0),
-        );
-
-        let mut chosen = None;
-
-        egui::Area::new(Id::new("zalo_composer_mention_popover"))
-            .order(egui::Order::Foreground)
-            .fixed_pos(pos)
-            .show(ctx, |ui| {
-                egui::Frame::none()
-                    .fill(if pal.is_dark {
-                        Color32::from_rgb(33, 37, 43)
-                    } else {
-                        Color32::WHITE
-                    })
-                    .stroke(Stroke::new(1.0_f32, pal.border))
-                    .rounding(Rounding::same(10.0))
-                    .shadow(egui::epaint::Shadow {
-                        offset: Vec2::new(0.0, -4.0),
-                        blur: 16.0,
-                        spread: 0.0,
-                        color: Color32::from_black_alpha(if pal.is_dark { 120 } else { 35 }),
-                    })
-                    .inner_margin(Margin::symmetric(10.0, 8.0))
-                    .show(ui, |ui| {
-                        ui.set_width(popover_w - 20.0);
-
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                RichText::new("👥  NHẮC ĐẾN THÀNH VIÊN (@mention)")
-                                    .size(11.0)
-                                    .color(pal.primary)
-                                    .strong(),
-                            );
-                        });
-                        ui.add_space(4.0);
-                        ui.separator();
-                        ui.add_space(2.0);
-
-                        let scroll_max_h = (visible_items as f32 * item_h) + 2.0;
-                        egui::ScrollArea::vertical()
-                            .id_salt("mention_candidates_scroll")
-                            .max_height(scroll_max_h)
-                            .auto_shrink([false, true])
-                            .show(ui, |ui| {
-                                for (idx, cand) in candidates.iter().enumerate() {
-                                    let is_sel = idx == selected_idx;
-                                    let (row_rect, row_resp) = ui.allocate_exact_size(
-                                        Vec2::new(ui.available_width(), item_h),
-                                        Sense::click(),
-                                    );
-
-                                    if is_sel || row_resp.hovered() {
-                                        ui.painter().rect_filled(
-                                            row_rect,
-                                            Rounding::same(6.0),
-                                            if is_sel {
-                                                pal.bg_selected
-                                            } else {
-                                                pal.bg_hover
-                                            },
-                                        );
-                                    }
-
-                                    let ava_center =
-                                        Pos2::new(row_rect.left() + 18.0, row_rect.center().y);
-                                    if cand.is_all {
-                                        ui.painter().circle_filled(ava_center, 12.0, pal.primary);
-                                        ui.painter().text(
-                                            ava_center,
-                                            egui::Align2::CENTER_CENTER,
-                                            "@",
-                                            FontId::proportional(12.0),
-                                            Color32::WHITE,
-                                        );
-                                    } else {
-                                        paint_user_avatar(
-                                            ui.painter(),
-                                            ava_center,
-                                            12.0,
-                                            &cand.name,
-                                            false,
-                                            cand.avatar.as_deref(),
-                                            &self.sticker_textures,
-                                            &mut self.loading_stickers,
-                                        );
-                                    }
-
-                                    let name_left = row_rect.left() + 38.0;
-                                    let name_text = if cand.is_all {
-                                        "@All".to_string()
-                                    } else {
-                                        truncate_chars(&cand.name, 24).to_string()
-                                    };
-                                    ui.painter().text(
-                                        Pos2::new(name_left, row_rect.center().y),
-                                        egui::Align2::LEFT_CENTER,
-                                        name_text,
-                                        FontId::proportional(13.0),
-                                        if is_sel {
-                                            pal.primary
-                                        } else {
-                                            pal.text_primary
-                                        },
-                                    );
-
-                                    if !cand.role.is_empty() {
-                                        let role_str = match cand.role.as_str() {
-                                            "creator" | "Trưởng nhóm" => "Trưởng nhóm",
-                                            "admin" | "Phó nhóm" => "Phó nhóm",
-                                            other => other,
-                                        };
-                                        let role_col = match cand.role.as_str() {
-                                            "creator" | "Trưởng nhóm" => {
-                                                Color32::from_rgb(234, 179, 8)
-                                            }
-                                            "admin" | "Phó nhóm" => pal.primary,
-                                            _ => pal.text_muted,
-                                        };
-                                        ui.painter().text(
-                                            Pos2::new(row_rect.right() - 8.0, row_rect.center().y),
-                                            egui::Align2::RIGHT_CENTER,
-                                            role_str,
-                                            FontId::proportional(11.0),
-                                            role_col,
-                                        );
-                                    }
-
-                                    if row_resp.on_hover_cursor(CursorIcon::PointingHand).clicked()
-                                    {
-                                        chosen = Some(cand.name.clone());
-                                    }
-                                }
-                            });
-
-                        ui.add_space(4.0);
-                        ui.separator();
-                        ui.add_space(2.0);
-                        ui.label(
-                            RichText::new("↑↓ duyệt · Enter/Tab chèn · Esc huỷ")
-                                .size(10.5)
-                                .color(pal.text_muted),
-                        );
-                    });
-            });
-
-        chosen
-    }
-
-    fn resolve_mention_profile(
-        &self,
-        thread_id: &str,
-        is_group: bool,
-        msg: &ChatMessage,
-        mention_name: &str,
-    ) -> MentionProfileSheet {
-        let clean_name = mention_name.trim().trim_start_matches('@').trim();
-        let mut uid = String::new();
-        let mut name = clean_name.to_string();
-        let mut avatar: Option<String> = None;
-        let mut role_kind = String::new();
-
-        let raw_mentions = msg.wire_ref.fields.get("mentions").or_else(|| {
-            msg.history_source
-                .as_ref()
-                .and_then(|s| s.pointer("/meta/mentionsList"))
-        });
-        if let Some(raw) = raw_mentions {
-            let parsed_vec: Option<Vec<serde_json::Value>> = match raw {
-                serde_json::Value::Array(a) => Some(a.clone()),
-                serde_json::Value::String(s) => serde_json::from_str(s).ok(),
-                _ => None,
-            };
-            if let Some(list) = parsed_vec {
-                let utf16: Vec<u16> = msg.text.encode_utf16().collect();
-                for item in list {
-                    let item_uid = item
-                        .get("uid")
-                        .or_else(|| item.get("userId"))
-                        .and_then(|v| {
-                            v.as_str()
-                                .map(str::to_string)
-                                .or_else(|| v.as_u64().map(|n| n.to_string()))
-                        })
-                        .unwrap_or_default();
-                    if item_uid.is_empty() {
-                        continue;
-                    }
-                    let pos = item
-                        .get("pos")
-                        .and_then(|v| v.as_u64().or_else(|| v.as_str().and_then(|s| s.parse().ok())))
-                        .map(|n| n as usize);
-                    let len = item
-                        .get("len")
-                        .and_then(|v| v.as_u64().or_else(|| v.as_str().and_then(|s| s.parse().ok())))
-                        .map(|n| n as usize);
-                    if let (Some(p), Some(l)) = (pos, len) {
-                        if let Some(slice) = utf16.get(p..p.saturating_add(l)) {
-                            if let Ok(sub) = String::from_utf16(slice) {
-                                let sub_clean = sub.trim().trim_start_matches('@').trim();
-                                if sub_clean.eq_ignore_ascii_case(clean_name) {
-                                    uid = item_uid;
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        if uid.is_empty() {
-            for (k, v) in &msg.resolved_mention_uids {
-                let k_clean = k.trim().trim_start_matches('@').trim();
-                if k_clean.eq_ignore_ascii_case(clean_name) && !v.is_empty() {
-                    uid = v.clone();
-                    break;
-                }
-            }
-        }
-
-        if let Some(members) = self.group_members_map.get(thread_id) {
-            let found = if !uid.is_empty() {
-                members.iter().find(|m| m.id == uid)
-            } else {
-                members
-                    .iter()
-                    .find(|m| m.name.trim().eq_ignore_ascii_case(clean_name))
-            };
-            if let Some(gm) = found {
-                if uid.is_empty() {
-                    uid = gm.id.clone();
-                }
-                if !gm.name.trim().is_empty() {
-                    name = gm.name.trim().to_string();
-                }
-                if avatar.is_none() {
-                    avatar = gm.avatar.clone().filter(|a| !a.is_empty());
-                }
-                role_kind = gm.role.clone();
-            }
-        }
-
-        if let Some(thread) = self.threads.iter().find(|t| t.id == thread_id) {
-            let members = &thread.presentation.members;
-            let found = if !uid.is_empty() {
-                members.iter().find(|m| m.id == uid)
-            } else {
-                members
-                    .iter()
-                    .find(|m| m.name.trim().eq_ignore_ascii_case(clean_name))
-            };
-            if let Some(gm) = found {
-                if uid.is_empty() {
-                    uid = gm.id.clone();
-                }
-                if avatar.is_none() {
-                    avatar = gm.avatar.clone().filter(|a| !a.is_empty());
-                }
-                if role_kind.is_empty() {
-                    role_kind = gm.role.clone();
-                }
-            }
-
-            if uid.is_empty() && msg.sender.trim().eq_ignore_ascii_case(clean_name) {
-                if msg.is_outgoing {
-                    uid = self.user_uin.clone();
-                } else if let Some(sid) = crate::chat::sidebar_sender_id(msg) {
-                    uid = sid;
-                }
-            }
-
-            if uid.is_empty()
-                && msg
-                    .reply_to_sender
-                    .as_deref()
-                    .is_some_and(|s| s.trim().eq_ignore_ascii_case(clean_name))
-            {
-                if let Some(rid) = msg.reply_to_id.as_deref() {
-                    if let Some(q) = thread.messages.iter().find(|candidate| {
-                        crate::message_navigation::message_matches_reference(candidate, rid)
-                    }) {
-                        if q.is_outgoing {
-                            uid = self.user_uin.clone();
-                        } else if let Some(sid) = crate::chat::sidebar_sender_id(q) {
-                            uid = sid;
-                        }
-                    }
-                }
-            }
-        }
-
-        if let Some(th) = self.threads.iter().find(|th| {
-            !th.is_group
-                && ((!uid.is_empty() && th.id == uid)
-                    || (uid.is_empty() && th.name.trim().eq_ignore_ascii_case(clean_name)))
-        }) {
-            if uid.is_empty() {
-                uid = th.id.clone();
-            }
-            if avatar.is_none() {
-                avatar = th.avatar.clone().filter(|a| !a.is_empty());
-            }
-        }
-
-        if let Some(fp) = self.feed_friend_profiles.iter().find(|fp| {
-            (!uid.is_empty() && fp.uid == uid)
-                || (uid.is_empty()
-                    && (fp.display_name.trim().eq_ignore_ascii_case(clean_name)
-                        || fp.zalo_name.trim().eq_ignore_ascii_case(clean_name)))
-        }) {
-            if uid.is_empty() {
-                uid = fp.uid.clone();
-            }
-            if avatar.is_none() && !fp.avatar_url.is_empty() {
-                avatar = Some(fp.avatar_url.clone());
-            }
-        }
-
-        if (!self.user_uin.is_empty() && uid == self.user_uin)
-            || (uid.is_empty()
-                && !self.user_name.is_empty()
-                && self.user_name.trim().eq_ignore_ascii_case(clean_name))
-        {
-            if uid.is_empty() {
-                uid = self.user_uin.clone();
-            }
-            if avatar.is_none() {
-                avatar = self.user_avatar.clone();
-            }
-        }
-
-        let is_friend = !uid.is_empty()
-            && self
-                .friend_status_map
-                .get(&uid)
-                .is_some_and(|st| *st == crate::chat::FriendshipStatus::Friend);
-
-        let role_label = match role_kind.as_str() {
-            "creator" | "Trưởng nhóm" => "Trưởng nhóm".to_string(),
-            "admin" | "Phó nhóm" => "Phó nhóm".to_string(),
-            "member" => "Thành viên nhóm".to_string(),
-            _ if !uid.is_empty() && uid == self.user_uin => "Tài khoản của bạn".to_string(),
-            _ if is_friend => "Bạn bè".to_string(),
-            _ if is_group => "Thành viên nhóm".to_string(),
-            _ => "Người dùng Zalo".to_string(),
-        };
-
-        MentionProfileSheet {
-            uid,
-            name,
-            avatar,
-            role_label,
-            role_kind,
-            thread_id: thread_id.to_string(),
-            is_group_context: is_group,
-        }
-    }
-
-    // ── Chat Folders (WaveA3) ─────────────────────────────────────
-    /// `true` khi thread lọt qua rule của folder đang active ("": mọi thread).
-    pub(super) fn thread_passes_active_folder(&self, t: &crate::chat::Thread) -> bool {
-        let name = self.settings.active_chat_folder.trim();
-        if name.is_empty() {
-            return true;
-        }
-        let Some(f) = self.settings.chat_folders.iter().find(|f| f.name == name) else {
-            return true;
-        };
-        self.thread_matches_folder(t, f)
-    }
-
-    /// Rule match thuần (test được): label/direct/group/unread/thread_ids.
-    /// Rỗng rule (`is_empty_rule`) = mọi thread.
-    pub(super) fn thread_matches_folder(
-        &self,
-        t: &crate::chat::Thread,
-        f: &crate::gui::ChatFolder,
-    ) -> bool {
-        if f.is_empty_rule() {
-            return true;
-        }
-        if !f.thread_ids.is_empty() && f.thread_ids.iter().any(|id| id == &t.id) {
-            return true;
-        }
-        if f.only_direct && t.is_group {
-            return false;
-        }
-        if f.only_groups && !t.is_group {
-            return false;
-        }
-        if f.only_unread && self.unread_counts.get(&t.id).copied().unwrap_or(0) == 0 {
-            return false;
-        }
-        if !f.matches_label(&t.id, &self.settings.thread_labels) {
-            return false;
-        }
-        // Có ít nhất 1 rule loại trừ pass → lọt.
-        f.only_direct || f.only_groups || f.only_unread || !f.labels.is_empty()
-    }
-
-    /// Tổng unread của mọi thread lọt folder (badge trên tab).
-    pub(super) fn folder_unread_count(&self, f: &crate::gui::ChatFolder) -> usize {
-        self.threads
-            .iter()
-            .filter(|t| self.thread_matches_folder(t, f))
-            .map(|t| self.unread_counts.get(&t.id).copied().unwrap_or(0))
-            .sum()
-    }
-
-    /// 1 chip tab folder: tên + badge unread. Trả `true` khi được bấm.
-    pub(super) fn folder_tab_chip(
-        ui: &mut egui::Ui,
-        pal: &ThemePalette,
-        name: &str,
-        unread: usize,
-        active: bool,
-    ) -> bool {
-        let label = if unread > 0 {
-            format!("{name} ({unread})")
-        } else {
-            name.to_string()
-        };
-        let (rect, resp) = ui.allocate_exact_size(
-            Vec2::new(
-                ui.fonts(|f| {
-                    f.layout_no_wrap(
-                        label.clone(),
-                        FontId::proportional(12.0),
-                        pal.text_primary,
-                    )
-                    .size()
-                    .x
-                }) + 20.0,
-                24.0,
-            ),
-            Sense::click(),
-        );
-        let bg = if active {
-            pal.soft_tint(pal.primary)
-        } else if resp.hovered() {
-            pal.bg_hover
-        } else {
-            pal.bg_input
-        };
-        ui.painter().rect_filled(rect, Rounding::same(12.0), bg);
-        if active {
-            ui.painter().rect_stroke(
-                rect,
-                Rounding::same(12.0),
-                Stroke::new(1.0_f32, pal.soft_stroke(pal.primary)),
-            );
-        }
-        ui.painter().text(
-            rect.center(),
-            egui::Align2::CENTER_CENTER,
-            label,
-            FontId::proportional(12.0),
-            if active {
-                pal.primary_hover
-            } else {
-                pal.text_secondary
-            },
-        );
-        resp.on_hover_cursor(CursorIcon::PointingHand).clicked()
-    }
-    // ── Message reminders (WaveA1) ──────────────────────────────────
-    /// Mở picker nhanh sau menu "Nhắc tôi về tin này".
-    pub(super) fn open_remind_picker(&mut self, thread_id: &str, m: &crate::chat::ChatMessage) {
-        let preview: String = m.text.chars().take(140).collect();
-        let preview = if preview.trim().is_empty() {
-            "[Tin nhắn không có text]".to_string()
-        } else {
-            preview
-        };
-        self.remind_pick_msg = Some((thread_id.to_string(), m.id.clone(), preview));
-        self.remind_custom_open = false;
-        self.remind_custom_input.clear();
-        self.refresh_draft_reminder_cache();
-    }
-
-    /// Lưu 1 reminder vào SQLite (gọi từ picker/modal). Trả `Ok(())` hoặc message lỗi.
-    pub(super) fn save_reminder_at(&mut self, due_at: i64) -> Result<(), String> {
-        let (thread_id, msg_id, preview) = match self.remind_pick_msg.clone() {
-            Some(v) => v,
-            None => return Err("Chưa chọn tin nhắn để nhắc".into()),
-        };
-        let now_sec = crate::login::unix_now() as i64;
-        let db = crate::store::db_path_for_account(&self.user_uin);
-        match crate::store::MessageStore::open(&db) {
-            Ok(mut st) => match st.add_reminder(&thread_id, &msg_id, due_at, &preview, now_sec) {
-                Ok(_) => {
-                    self.remind_pick_msg = None;
-                    self.remind_custom_open = false;
-                    self.remind_custom_input.clear();
-                    self.refresh_draft_reminder_cache();
-                    self.show_toast(format!(
-                        "⏰ Sẽ nhắc lại lúc {}",
-                        crate::scheduler::format_reminder_time(due_at, now_sec)
-                    ));
-                    Ok(())
-                }
-                Err(e) => Err(e.to_string()),
-            },
-            Err(e) => Err(e.to_string()),
-        }
-    }
-
-    /// Render picker nhanh + modal quản lý reminder. Gọi cuối `render_chat_workspace`.
-    pub(super) fn render_reminder_ui(&mut self, ctx: &egui::Context, pal: &ThemePalette) {
-        // Toast reminder tới giờ: banner click được → nhảy tới tin (tái dùng QuoteJump).
-        if !self.reminder_due_pending.is_empty() {
-            let items = self.reminder_due_pending.clone();
-            let first = &items[0];
-            let preview: String = first.text_preview.chars().take(90).collect();
-            let extra = if items.len() > 1 {
-                format!(" (+{} nhắc khác)", items.len() - 1)
-            } else {
-                String::new()
-            };
-            let screen = ctx.screen_rect();
-            egui::Area::new(egui::Id::new("reminder_due_banner"))
-                .order(egui::Order::Foreground)
-                .fixed_pos(Pos2::new(
-                    (screen.right() - 360.0).max(80.0),
-                    screen.bottom() - 92.0,
-                ))
-                .show(ctx, |ui| {
-                    egui::Frame::none()
-                        .fill(pal.bg_elevated)
-                        .stroke(Stroke::new(1.0_f32, pal.primary))
-                        .rounding(Rounding::same(10.0))
-                        .inner_margin(Margin::symmetric(12.0, 8.0))
-                        .show(ui, |ui| {
-                            ui.set_min_width(320.0);
-                            ui.label(
-                                RichText::new(format!("⏰ Nhắc tin: {preview}{extra}"))
-                                    .size(12.5)
-                                    .color(pal.text_primary)
-                                    .strong(),
-                            );
-                            ui.horizontal(|ui| {
-                                let jump_label = if items.len() > 1 {
-                                    format!("Xem ngay ({} nhắc)", items.len())
-                                } else {
-                                    "Xem ngay".to_string()
-                                };
-                                if ui
-                                    .add(
-                                        egui::Button::new(
-                                            RichText::new(jump_label)
-                                                .size(12.0)
-                                                .color(Color32::WHITE),
-                                        )
-                                        .fill(pal.primary)
-                                        .rounding(Rounding::same(6.0)),
-                                    )
-                                    .clicked()
-                                {
-                                    let (tid, mid) =
-                                        (first.thread_id.clone(), first.msg_id.clone());
-                                    self.jump_to_reminder(&tid, &mid);
-                                }
-                                if ui
-                                    .add(
-                                        egui::Button::new(
-                                            RichText::new("Để sau")
-                                                .size(12.0)
-                                                .color(pal.text_secondary),
-                                        )
-                                        .frame(false),
-                                    )
-                                    .clicked()
-                                {
-                                    self.reminder_due_pending.clear();
-                                }
-                            });
-                        });
-                });
-        }
-        // Picker nhanh: +15m / +1h / tối nay 21h / mai 8h / tuỳ chọn.
-        let mut save_at: Option<i64> = None;
-        let mut save_err: Option<String> = None;
-        let now_sec = crate::login::unix_now() as i64;
-        if let Some((tid, mid, preview)) = self.remind_pick_msg.clone() {
-            egui::Window::new("⏰ Nhắc tôi về tin này")
-                .id(egui::Id::new("remind_picker"))
-                .collapsible(false)
-                .resizable(false)
-                .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
-                .show(ctx, |ui| {
-                    ui.set_min_width(300.0);
-                    ui.label(
-                        RichText::new(format!("“{}”", preview.chars().take(80).collect::<String>()))
-                            .size(12.5)
-                            .color(pal.text_primary)
-                            .italics(),
-                    );
-                    ui.add_space(6.0);
-                    let quick: [(&str, i64); 4] = [
-                        ("+15 phút", now_sec + 15 * 60),
-                        ("+1 giờ", now_sec + 3600),
-                        ("Tối nay (21:00)", crate::scheduler::parse_custom_schedule_input("21:00", now_sec).unwrap_or(now_sec + 3 * 3600)),
-                        ("Mai 8h", crate::scheduler::parse_custom_schedule_input("08:00", now_sec + 86_400).unwrap_or(now_sec + 12 * 3600)),
-                    ];
-                    for (label, ts) in quick {
-                        if ui
-                            .add(
-                                egui::Button::new(
-                                    RichText::new(format!(
-                                        "{label} · {}",
-                                        crate::scheduler::format_schedule_time(ts)
-                                    ))
-                                    .size(13.0)
-                                    .color(pal.text_primary),
-                                )
-                                .min_size(Vec2::new(290.0, 28.0)),
-                            )
-                            .clicked()
-                        {
-                            save_at = Some(ts);
-                        }
-                    }
-                    ui.add_space(4.0);
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new("Tuỳ chọn:").size(12.5).color(pal.text_secondary));
-                        let resp = ui.add(
-                            egui::TextEdit::singleline(&mut self.remind_custom_input)
-                                .hint_text("08:00, +30m, 31/12 09:30…")
-                                .desired_width(170.0),
-                        );
-                        let commit = resp.lost_focus()
-                            && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                        if ui.button("Lưu").clicked() || commit {
-                            match crate::scheduler::parse_custom_schedule_input(
-                                &self.remind_custom_input,
-                                now_sec,
-                            ) {
-                                Ok(ts) => save_at = Some(ts),
-                                Err(e) => save_err = Some(e),
-                            }
-                        }
-                    });
-                    if let Some(e) = save_err.clone() {
-                        ui.label(RichText::new(e).size(12.0).color(Color32::from_rgb(239, 68, 68)));
-                    }
-                    ui.add_space(4.0);
-                    ui.horizontal(|ui| {
-                        if ui.button("Danh sách nhắc").clicked() {
-                            self.reminder_modal_open = true;
-                        }
-                        if ui.button("Đóng").clicked() {
-                            self.remind_pick_msg = None;
-                            self.remind_custom_open = false;
-                        }
-                    });
-                    let _ = (tid, mid);
-                });
-        }
-        if let Some(ts) = save_at {
-            if let Err(e) = self.save_reminder_at(ts) {
-                self.show_toast(format!("⚠️ {e}"));
-            }
-            let _ = ctx;
-        }
-        // Modal quản lý list reminder (xem/xoá/nhảy tới).
-        if self.reminder_modal_open {
-            let mut close = false;
-            let mut jump: Option<(String, String)> = None;
-            let mut del: Option<i64> = None;
-            let now_lbl = crate::login::unix_now() as i64;
-            egui::Window::new(format!("⏰ Tin cần nhắc ({})", self.reminder_items.len()))
-                .id(egui::Id::new("reminder_list_modal"))
-                .collapsible(false)
-                .resizable(true)
-                .min_size(Vec2::new(380.0, 200.0))
-                .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
-                .show(ctx, |ui| {
-                    if self.reminder_items.is_empty() {
-                        ui.label(
-                            RichText::new("Chưa có tin nào được nhắc. Chuột phải vào tin → “Nhắc tôi về tin này”.")
-                                .size(12.5)
-                                .color(pal.text_secondary),
-                        );
-                    } else {
-                        egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
-                            for r in self.reminder_items.clone() {
-                                ui.horizontal(|ui| {
-                                    ui.vertical(|ui| {
-                                        ui.set_min_width(230.0);
-                                        let pv: String =
-                                            r.text_preview.chars().take(60).collect();
-                                        ui.label(
-                                            RichText::new(if pv.is_empty() {
-                                                "(không có text)".to_string()
-                                            } else {
-                                                pv
-                                            })
-                                            .size(12.5)
-                                            .color(pal.text_primary)
-                                            .strong(),
-                                        );
-                                        ui.label(
-                                            RichText::new(crate::scheduler::format_reminder_time(
-                                                r.due_at, now_lbl,
-                                            ))
-                                            .size(11.5)
-                                            .color(pal.text_secondary),
-                                        );
-                                    });
-                                    if ui.small_button("Xem").clicked() {
-                                        jump = Some((r.thread_id.clone(), r.msg_id.clone()));
-                                    }
-                                    if ui.small_button("🗑 Xoá").clicked() {
-                                        del = Some(r.id);
-                                    }
-                                });
-                                ui.separator();
-                            }
-                        });
-                    }
-                    ui.add_space(4.0);
-                    if ui.button("Đóng").clicked() {
-                        close = true;
-                    }
-                });
-            if let Some((tid, mid)) = jump {
-                self.reminder_modal_open = false;
-                self.jump_to_reminder(&tid, &mid);
-            }
-            if let Some(id) = del {
-                let db = crate::store::db_path_for_account(&self.user_uin);
-                if let Ok(mut st) = crate::store::MessageStore::open(&db) {
-                    let _ = st.delete_reminder(id);
-                }
-                self.refresh_draft_reminder_cache();
-            }
-            if close {
-                self.reminder_modal_open = false;
             }
         }
     }

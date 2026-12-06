@@ -102,3 +102,7 @@ Thumbs.db
 sync_v2_keys.json
 sync_rsa_identity.json
 sync_identity.json
+
+# Proprietary Zalo JS/WASM binaries (must not be redistributed in Git)
+scripts/assets/*.wasm
+web-bundle/

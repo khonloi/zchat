@@ -18,7 +18,10 @@ fn embed_windows_icon() -> Result<(), Box<dyn std::error::Error>> {
     use std::path::PathBuf;
 
     let ico = std::fs::read("src/assets/app_icon.ico")?;
-    if ico.len() < 6 || u16::from_le_bytes([ico[0], ico[1]]) != 0 || u16::from_le_bytes([ico[2], ico[3]]) != 1 {
+    if ico.len() < 6
+        || u16::from_le_bytes([ico[0], ico[1]]) != 0
+        || u16::from_le_bytes([ico[2], ico[3]]) != 1
+    {
         return Err("Invalid ICO header".into());
     }
     let count = u16::from_le_bytes([ico[4], ico[5]]) as usize;
@@ -104,7 +107,13 @@ fn embed_windows_icon() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 #[cfg(target_os = "windows")]
-fn write_res_header(buf: &mut Vec<u8>, data_size: u32, res_type: u16, res_name: u16, mem_flags: u16) {
+fn write_res_header(
+    buf: &mut Vec<u8>,
+    data_size: u32,
+    res_type: u16,
+    res_name: u16,
+    mem_flags: u16,
+) {
     buf.extend_from_slice(&data_size.to_le_bytes());
     buf.extend_from_slice(&32u32.to_le_bytes()); // HeaderSize = 32
     buf.extend_from_slice(&0xFFFFu16.to_le_bytes());
@@ -119,6 +128,7 @@ fn write_res_header(buf: &mut Vec<u8>, data_size: u32, res_type: u16, res_name: 
 }
 
 #[cfg(target_os = "windows")]
+#[allow(clippy::manual_is_multiple_of)]
 fn align4(buf: &mut Vec<u8>) {
     while buf.len() % 4 != 0 {
         buf.push(0);
@@ -197,7 +207,10 @@ fn build_vs_version_info(pkg_ver: &str) -> Vec<u8> {
         ("FileDescription", "ctdozlite Native Desktop Client"),
         ("FileVersion", ver_quad.as_str()),
         ("InternalName", "ctdozlite.exe"),
-        ("LegalCopyright", "Copyright (c) 2026 ctdoteam1110 (MIT OR Apache-2.0)"),
+        (
+            "LegalCopyright",
+            "Copyright (c) 2026 ctdoteam1110 (MIT OR Apache-2.0)",
+        ),
         ("OriginalFilename", "ctdozlite.exe"),
         ("ProductName", "ctdozlite"),
         ("ProductVersion", pkg_ver),
@@ -234,10 +247,15 @@ fn build_windows_manifest(pkg_ver: &str) -> String {
     let major = parts.next().unwrap_or(0);
     let minor = parts.next().unwrap_or(0);
     let patch = parts.next().unwrap_or(0);
+    let arch = match std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() {
+        Ok("aarch64") => "arm64",
+        Ok("x86") => "x86",
+        _ => "amd64",
+    };
     format!(
         r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
-  <assemblyIdentity type="win32" name="ctdoteam1110.ctdozlite" version="{major}.{minor}.{patch}.0" processorArchitecture="amd64"/>
+  <assemblyIdentity type="win32" name="ctdoteam1110.ctdozlite" version="{major}.{minor}.{patch}.0" processorArchitecture="{arch}"/>
   <description>ctdozlite Native Desktop Client</description>
   <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
     <security>

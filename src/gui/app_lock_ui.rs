@@ -53,7 +53,7 @@ struct FieldOutput {
     enter_pressed: bool,
     has_focus: bool,
     toggle_clicked: bool,
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[allow(dead_code)]
     first_box_rect: Option<Rect>,
 }
 
@@ -364,7 +364,10 @@ fn validate_change_submit(
 }
 
 /// Validate Disable form current-passcode input before verifying against stored hash.
-fn validate_disable_submit(current_mode: PasscodeMode, current_val: &str) -> Result<(), &'static str> {
+fn validate_disable_submit(
+    current_mode: PasscodeMode,
+    current_val: &str,
+) -> Result<(), &'static str> {
     if current_val.is_empty() {
         return Err("Vui lòng nhập mã khoá hiện tại");
     }
@@ -420,13 +423,13 @@ fn quick_defaults_summary(
     )
 }
 
-/// Persist `app_lock.json` atomically and log any storage failure without panicking.
-fn persist_app_lock_config(cfg: &AppLockConfig) -> Result<(), String> {
-    cfg.save_default().map_err(|err| {
-        let msg = err.to_string();
-        crate::logger::log_error("app_lock", &msg);
-        msg
-    })
+/// Persist `app_lock.json` via worker off the UI thread.
+fn persist_app_lock_config(cfg: &AppLockConfig) {
+    if let Some(tx) = super::worker::WORKER_TX.get() {
+        let _ = tx.send(super::WorkerCmd::AppLockOp {
+            op: super::worker::AppLockWorkerOp::Persist { cfg: cfg.clone() },
+        });
+    }
 }
 
 /// Format a user-facing verification failure message for both lock screen and Settings prompts.
@@ -468,19 +471,12 @@ fn resolve_settings_error_text(
 }
 
 /// Load a typed temporary UI state from `egui::Context` data store without holding nested locks.
-fn load_ctx_temp<T: Clone + Default + Send + Sync + 'static>(
-    ctx: &egui::Context,
-    key: &str,
-) -> T {
+fn load_ctx_temp<T: Clone + Default + Send + Sync + 'static>(ctx: &egui::Context, key: &str) -> T {
     ctx.data(|d| d.get_temp::<T>(Id::new(key)).unwrap_or_default())
 }
 
 /// Store a typed temporary UI state in `egui::Context` data store.
-fn save_ctx_temp<T: Clone + Send + Sync + 'static>(
-    ctx: &egui::Context,
-    key: &str,
-    val: T,
-) {
+fn save_ctx_temp<T: Clone + Send + Sync + 'static>(ctx: &egui::Context, key: &str, val: T) {
     ctx.data_mut(|d| d.insert_temp(Id::new(key), val));
 }
 
@@ -502,7 +498,8 @@ fn render_settings_panel_error(
     settings_error: &mut Option<String>,
 ) {
     let now_unix = crate::login::unix_now();
-    if let Some((err, active_lockout)) = resolve_settings_error_text(cfg, settings_error, now_unix) {
+    if let Some((err, active_lockout)) = resolve_settings_error_text(cfg, settings_error, now_unix)
+    {
         if active_lockout {
             ctx.request_repaint_after(Duration::from_millis(500));
         }
@@ -574,10 +571,9 @@ fn render_field_header(
         if let Some(st) = status {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let (fg, bg) = match st.tone {
-                    ValidationTone::Ok => (
-                        pal.accent_online,
-                        pal.accent_online.linear_multiply(0.14),
-                    ),
+                    ValidationTone::Ok => {
+                        (pal.accent_online, pal.accent_online.linear_multiply(0.14))
+                    }
                     ValidationTone::Pending => (
                         if pal.is_dark {
                             pal.primary_hover
@@ -673,6 +669,7 @@ fn render_segmented_mode_selector(
 }
 
 /// Render a single-line passcode field with integrated `"Hiện"`/`"Ẩn"` button inside a themed frame.
+#[allow(clippy::too_many_arguments)]
 fn render_passcode_field(
     ui: &mut egui::Ui,
     pal: &ThemePalette,
@@ -744,8 +741,11 @@ fn render_pin4_lockout_boxes(ui: &mut egui::Ui, pal: &ThemePalette) {
         ui.spacing_mut().item_spacing.x = gap;
         for _ in 0..4 {
             let (rect, _) = ui.allocate_exact_size(Vec2::new(box_w, box_h), Sense::hover());
-            ui.painter()
-                .rect_filled(rect, Rounding::same(9.0), pal.bg_input.linear_multiply(0.75));
+            ui.painter().rect_filled(
+                rect,
+                Rounding::same(9.0),
+                pal.bg_input.linear_multiply(0.75),
+            );
             ui.painter().rect_stroke(
                 rect,
                 Rounding::same(9.0),
@@ -797,8 +797,7 @@ fn render_pin4_entry(
         }
         ui.spacing_mut().item_spacing.x = gap;
         for idx in 0..4 {
-            let (rect, raw_resp) =
-                ui.allocate_exact_size(Vec2::new(box_w, box_h), Sense::click());
+            let (rect, raw_resp) = ui.allocate_exact_size(Vec2::new(box_w, box_h), Sense::click());
             if first_box_rect.is_none() {
                 first_box_rect = Some(rect);
             }
@@ -817,7 +816,8 @@ fn render_pin4_entry(
                 ui.painter().rect_filled(
                     rect,
                     Rounding::same(9.0),
-                    pal.primary.linear_multiply(if pal.is_dark { 0.14 } else { 0.08 }),
+                    pal.primary
+                        .linear_multiply(if pal.is_dark { 0.14 } else { 0.08 }),
                 );
             }
 
@@ -860,10 +860,7 @@ fn render_pin4_entry(
             } else if is_active {
                 let c = rect.center();
                 ui.painter().line_segment(
-                    [
-                        Pos2::new(c.x, c.y - 8.0),
-                        Pos2::new(c.x, c.y + 8.0),
-                    ],
+                    [Pos2::new(c.x, c.y - 8.0), Pos2::new(c.x, c.y + 8.0)],
                     Stroke::new(1.8_f32, pal.primary),
                 );
             } else {
@@ -903,12 +900,8 @@ fn render_pin4_entry(
             ui.spacing_mut().item_spacing.x = 8.0;
             let helper_resp = ui
                 .add(
-                    egui::Label::new(
-                        RichText::new(helper_txt)
-                            .color(pal.text_muted)
-                            .size(11.8),
-                    )
-                    .sense(Sense::click()),
+                    egui::Label::new(RichText::new(helper_txt).color(pal.text_muted).size(11.8))
+                        .sense(Sense::click()),
                 )
                 .on_hover_cursor(CursorIcon::PointingHand);
             if helper_resp.clicked() {
@@ -1022,15 +1015,10 @@ fn render_submit_button(
             Stroke::new(1.0_f32, pal.border),
         )
     };
-    let btn = egui::Button::new(
-        RichText::new(label)
-            .color(text_col)
-            .size(12.8)
-            .strong(),
-    )
-    .fill(fill)
-    .stroke(stroke)
-    .rounding(Rounding::same(6.0));
+    let btn = egui::Button::new(RichText::new(label).color(text_col).size(12.8).strong())
+        .fill(fill)
+        .stroke(stroke)
+        .rounding(Rounding::same(6.0));
     let mut resp = ui.add(btn).on_hover_cursor(CursorIcon::PointingHand);
     if let Some(reason) = readiness_hint {
         resp = resp.on_hover_text(reason);
@@ -1063,7 +1051,9 @@ fn track_and_advance_focus(
 }
 
 /// Persistent Vietnamese field labels and hint strings for Setup and Change flows.
-fn passcode_field_copy(mode: PasscodeMode) -> (&'static str, &'static str, &'static str, &'static str) {
+fn passcode_field_copy(
+    mode: PasscodeMode,
+) -> (&'static str, &'static str, &'static str, &'static str) {
     match mode {
         PasscodeMode::Pin4 => (
             "Mã PIN mới",
@@ -1150,7 +1140,10 @@ fn render_new_and_confirm_fields(
         None,
     );
 
-    (new_out.changed || confirm_out.changed, confirm_out.enter_pressed)
+    (
+        new_out.changed || confirm_out.changed,
+        confirm_out.enter_pressed,
+    )
 }
 
 /// Render collapsible quick auto-lock defaults inside the Quick-Setup Modal.
@@ -1199,10 +1192,7 @@ fn render_setup_quick_defaults(
                 13.0,
                 pal.text_secondary,
             );
-            if hdr_resp
-                .on_hover_cursor(CursorIcon::PointingHand)
-                .clicked()
-            {
+            if hdr_resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
                 state.auto_options_expanded = !state.auto_options_expanded;
             }
 
@@ -1298,11 +1288,7 @@ impl ZaloGuiApp {
     }
 
     /// Render the dedicated frosted-backdrop Quick-Setup Modal when open.
-    pub(super) fn render_app_lock_setup_modal(
-        &mut self,
-        ctx: &egui::Context,
-        pal: &ThemePalette,
-    ) {
+    pub(super) fn render_app_lock_setup_modal(&mut self, ctx: &egui::Context, pal: &ThemePalette) {
         let mut state: AppLockSetupModalState = load_ctx_temp(ctx, APP_LOCK_SETUP_STATE_KEY);
         if !state.open {
             return;
@@ -1323,7 +1309,6 @@ impl ZaloGuiApp {
         let card_w = max_w.min(392.0);
         let max_h = (screen.height() - 48.0).max(240.0);
         let mut close_modal = false;
-        let mut enable_succeeded = false;
 
         egui::Area::new(Id::new("app_lock_setup_backdrop"))
             .order(egui::Order::Tooltip)
@@ -1510,38 +1495,19 @@ impl ZaloGuiApp {
                                             state.focus_step = Some(bad_step);
                                         }
                                         Ok(()) => {
-                                            match AppLockConfig::create_enabled(
-                                                state.mode,
-                                                &state.new_passcode,
-                                            ) {
-                                                Ok(mut cfg) => {
-                                                    cfg.lock_on_sleep = state.lock_on_sleep;
-                                                    cfg.idle_timeout_secs = state.idle_timeout_secs;
-                                                    cfg.hide_notifications_when_locked =
-                                                        state.hide_notifications_when_locked;
-                                                    if let Err(err) = persist_app_lock_config(&cfg)
-                                                    {
-                                                        state.error = Some(format!(
-                                                            "Không thể lưu app_lock.json: {err}"
-                                                        ));
-                                                    } else {
-                                                        self.app_lock_config = cfg;
-                                                        set_idle_lock_timeout_secs(
-                                                            self.app_lock_config.idle_timeout_secs,
-                                                        );
-                                                        self.app_lock_ui.corrupted_config = false;
-                                                        self.app_lock_ui.reset_settings_drafts();
-                                                        self.show_toast(
-                                                            "Đã bật khoá bảo mật ứng dụng",
-                                                        );
-                                                        enable_succeeded = true;
-                                                    }
-                                                }
-                                                Err(err) => {
-                                                    state.error = Some(format!(
-                                                        "Không thể tạo mã khoá: {err}"
-                                                    ));
-                                                }
+                                            if let Some(tx) = super::worker::WORKER_TX.get() {
+                                                self.app_lock_busy = true;
+                                                let _ = tx.send(super::WorkerCmd::AppLockOp {
+                                                    op: super::worker::AppLockWorkerOp::Enable {
+                                                        mode: state.mode,
+                                                        passcode: state.new_passcode.clone(),
+                                                        lock_on_sleep: state.lock_on_sleep,
+                                                        idle_timeout_secs: state.idle_timeout_secs,
+                                                        hide_notifications:
+                                                            state.hide_notifications_when_locked,
+                                                        is_onboarding: true,
+                                                    },
+                                                });
                                             }
                                         }
                                     }
@@ -1552,7 +1518,7 @@ impl ZaloGuiApp {
 
         ctx.move_to_top(card_resp.response.layer_id);
 
-        if close_modal || enable_succeeded {
+        if close_modal {
             ctx.data_mut(|d| {
                 d.remove_temp::<AppLockSetupModalState>(Id::new(APP_LOCK_SETUP_STATE_KEY));
             });
@@ -2018,24 +1984,17 @@ impl ZaloGuiApp {
             });
 
         if let Some(candidate) = submit_candidate {
-            let outcome = self.app_lock_config.verify_attempt(&candidate, now);
-            let _ = persist_app_lock_config(&self.app_lock_config);
             self.app_lock_ui.unlock_input.clear();
-            match outcome {
-                VerifyOutcome::Unlocked => {
-                    self.app_locked = false;
-                    self.app_lock_ui.unlock_error = None;
-                    self.app_lock_ui.corrupted_config = false;
-                    self.app_lock_ui.confirm_forgot_open = false;
-                    self.app_lock_ui.focus_requested = false;
-                    self.app_lock_ui.last_activity_ui_time = ctx.input(|i| i.time);
-                    show_unlock_passcode = false;
-                    ctx.request_repaint();
-                }
-                VerifyOutcome::Wrong { .. } | VerifyOutcome::LockedOut { .. } => {
-                    self.app_lock_ui.unlock_error = Some(format_verify_error(outcome));
-                    self.app_lock_ui.focus_requested = true;
-                    ctx.request_repaint();
+            if !self.app_lock_busy {
+                if let Some(tx) = super::worker::WORKER_TX.get() {
+                    self.app_lock_busy = true;
+                    let _ = tx.send(super::WorkerCmd::AppLockOp {
+                        op: super::worker::AppLockWorkerOp::Unlock {
+                            cfg: self.app_lock_config.clone(),
+                            candidate,
+                            now_secs: now,
+                        },
+                    });
                 }
             }
         }
@@ -2067,7 +2026,8 @@ impl ZaloGuiApp {
                 } else {
                     None
                 },
-                last_focused_step: if self.app_lock_ui.settings_action != AppLockSettingsAction::Idle
+                last_focused_step: if self.app_lock_ui.settings_action
+                    != AppLockSettingsAction::Idle
                 {
                     Some(0)
                 } else {
@@ -2184,31 +2144,24 @@ impl ZaloGuiApp {
                                         self.app_lock_ui.settings_error = Some(msg.to_string());
                                         form_ui.focus_step = Some(bad_step);
                                     }
-                                    Ok(()) => match AppLockConfig::create_enabled(
-                                        self.app_lock_ui.draft_mode,
-                                        &self.app_lock_ui.draft_new,
-                                    ) {
-                                        Ok(cfg) => {
-                                            if let Err(err) = persist_app_lock_config(&cfg) {
-                                                self.app_lock_ui.settings_error = Some(format!(
-                                                    "Không thể lưu app_lock.json: {err}"
-                                                ));
-                                            } else {
-                                                self.app_lock_config = cfg;
-                                                set_idle_lock_timeout_secs(
-                                                    self.app_lock_config.idle_timeout_secs,
-                                                );
-                                                self.app_lock_ui.corrupted_config = false;
-                                                self.app_lock_ui.reset_settings_drafts();
-                                                form_ui = AppLockSettingsFormUi::default();
-                                                self.show_toast("Đã bật khoá bảo mật ứng dụng");
-                                            }
+                                    Ok(()) => {
+                                        if let Some(tx) = super::worker::WORKER_TX.get() {
+                                            self.app_lock_busy = true;
+                                            let _ = tx.send(super::WorkerCmd::AppLockOp {
+                                                op: super::worker::AppLockWorkerOp::Enable {
+                                                    mode: self.app_lock_ui.draft_mode,
+                                                    passcode: self.app_lock_ui.draft_new.clone(),
+                                                    lock_on_sleep: self.app_lock_config.lock_on_sleep,
+                                                    idle_timeout_secs:
+                                                        self.app_lock_config.idle_timeout_secs,
+                                                    hide_notifications:
+                                                        self.app_lock_config
+                                                            .hide_notifications_when_locked,
+                                                    is_onboarding: false,
+                                                },
+                                            });
                                         }
-                                        Err(err) => {
-                                            self.app_lock_ui.settings_error =
-                                                Some(format!("Không thể tạo mã khoá: {err}"));
-                                        }
-                                    },
+                                    }
                                 }
                             }
                             let cancel_btn = egui::Button::new(
@@ -2453,55 +2406,17 @@ impl ZaloGuiApp {
                                     }
                                     Ok(()) => {
                                         let now = crate::login::unix_now();
-                                        let mut next_cfg = self.app_lock_config.clone();
-                                        let res = next_cfg.change_passcode(
-                                            &self.app_lock_ui.draft_current,
-                                            self.app_lock_ui.draft_mode,
-                                            &self.app_lock_ui.draft_new,
-                                            now,
-                                        );
-                                        match res {
-                                            Ok(ChangePasscodeOutcome::Changed) => {
-                                                if let Err(err) = persist_app_lock_config(&next_cfg)
-                                                {
-                                                    self.app_lock_ui.settings_error =
-                                                        Some(format!(
-                                                            "Không thể lưu app_lock.json: {err}"
-                                                        ));
-                                                } else {
-                                                    self.app_lock_config = next_cfg;
-                                                    self.app_lock_ui.reset_settings_drafts();
-                                                    form_ui = AppLockSettingsFormUi::default();
-                                                    self.show_toast("Đã đổi mã khoá ứng dụng");
-                                                }
-                                            }
-                                            Ok(ChangePasscodeOutcome::InvalidNew(msg)) => {
-                                                self.app_lock_ui.settings_error =
-                                                    Some(msg.to_string());
-                                                form_ui.focus_step = Some(1);
-                                            }
-                                            Ok(ChangePasscodeOutcome::VerifyFailed(outcome)) => {
-                                                self.app_lock_config = next_cfg;
-                                                let _ =
-                                                    persist_app_lock_config(&self.app_lock_config);
-                                                self.app_lock_ui.draft_current.clear();
-                                                self.app_lock_ui.settings_error =
-                                                    Some(format_verify_error(outcome));
-                                                form_ui.focus_step = Some(0);
-                                                if self.app_lock_config.remaining_lockout_secs(now)
-                                                    > 0
-                                                {
-                                                    ctx.request_repaint_after(
-                                                        Duration::from_millis(500),
-                                                    );
-                                                }
-                                                ctx.request_repaint();
-                                            }
-                                            Err(err) => {
-                                                self.app_lock_ui.settings_error = Some(format!(
-                                                    "Không thể đổi mã khoá: {err}"
-                                                ));
-                                            }
+                                        if let Some(tx) = super::worker::WORKER_TX.get() {
+                                            self.app_lock_busy = true;
+                                            let _ = tx.send(super::WorkerCmd::AppLockOp {
+                                                op: super::worker::AppLockWorkerOp::Change {
+                                                    cfg: self.app_lock_config.clone(),
+                                                    current: self.app_lock_ui.draft_current.clone(),
+                                                    mode: self.app_lock_ui.draft_mode,
+                                                    new_code: self.app_lock_ui.draft_new.clone(),
+                                                    now_secs: now,
+                                                },
+                                            });
                                         }
                                     }
                                 }
@@ -2583,44 +2498,17 @@ impl ZaloGuiApp {
                                     form_ui.focus_step = Some(0);
                                 } else {
                                     let now = crate::login::unix_now();
-                                    let mut next_cfg = self.app_lock_config.clone();
-                                    let outcome = next_cfg
-                                        .verify_attempt(&self.app_lock_ui.draft_current, now);
-                                    self.app_lock_ui.draft_current.clear();
-                                    match outcome {
-                                        VerifyOutcome::Unlocked => {
-                                            if let Err(err) = AppLockConfig::remove_default() {
-                                                crate::logger::log_error(
-                                                    "app_lock",
-                                                    &err.to_string(),
-                                                );
-                                                self.app_lock_ui.settings_error = Some(format!(
-                                                    "Không thể xoá app_lock.json: {err}"
-                                                ));
-                                            } else {
-                                                self.app_lock_config = AppLockConfig::default();
-                                                set_idle_lock_timeout_secs(0);
-                                                self.app_lock_ui.corrupted_config = false;
-                                                self.app_lock_ui.reset_settings_drafts();
-                                                form_ui = AppLockSettingsFormUi::default();
-                                                self.show_toast("Đã tắt khoá bảo mật");
-                                            }
-                                        }
-                                        VerifyOutcome::Wrong { .. }
-                                        | VerifyOutcome::LockedOut { .. } => {
-                                            self.app_lock_config = next_cfg;
-                                            let _ = persist_app_lock_config(&self.app_lock_config);
-                                            self.app_lock_ui.settings_error =
-                                                Some(format_verify_error(outcome));
-                                            form_ui.focus_step = Some(0);
-                                            if self.app_lock_config.remaining_lockout_secs(now) > 0
-                                            {
-                                                ctx.request_repaint_after(Duration::from_millis(
-                                                    500,
-                                                ));
-                                            }
-                                            ctx.request_repaint();
-                                        }
+                                    let current =
+                                        std::mem::take(&mut self.app_lock_ui.draft_current);
+                                    if let Some(tx) = super::worker::WORKER_TX.get() {
+                                        self.app_lock_busy = true;
+                                        let _ = tx.send(super::WorkerCmd::AppLockOp {
+                                            op: super::worker::AppLockWorkerOp::Disable {
+                                                cfg: self.app_lock_config.clone(),
+                                                current,
+                                                now_secs: now,
+                                            },
+                                        });
                                     }
                                 }
                             }
@@ -2708,7 +2596,7 @@ impl ZaloGuiApp {
                         });
 
                         if prefs_changed {
-                            let _ = persist_app_lock_config(&self.app_lock_config);
+                            persist_app_lock_config(&self.app_lock_config);
                             set_idle_lock_timeout_secs(self.app_lock_config.idle_timeout_secs);
                         }
                     }
@@ -2737,4 +2625,150 @@ fn scrub_transient_ctx_state_except_unlock(ctx: &egui::Context) {
         d.remove_temp::<AppLockSetupModalState>(Id::new(APP_LOCK_SETUP_STATE_KEY));
         d.remove_temp::<AppLockSettingsFormUi>(Id::new(APP_LOCK_SETTINGS_UI_KEY));
     });
+}
+
+impl super::ZaloGuiApp {
+    pub(super) fn handle_app_lock_unlocked(
+        &mut self,
+        ctx: &egui::Context,
+        cfg: AppLockConfig,
+        outcome: VerifyOutcome,
+    ) {
+        self.app_lock_config = cfg;
+        match outcome {
+            VerifyOutcome::Unlocked => {
+                self.app_locked = false;
+                self.app_lock_ui.unlock_error = None;
+                self.app_lock_ui.corrupted_config = false;
+                self.app_lock_ui.confirm_forgot_open = false;
+                self.app_lock_ui.focus_requested = false;
+                self.app_lock_ui.last_activity_ui_time = ctx.input(|i| i.time);
+                save_ctx_temp(ctx, APP_LOCK_UNLOCK_SHOW_KEY, false);
+            }
+            VerifyOutcome::Wrong { .. } | VerifyOutcome::LockedOut { .. } => {
+                self.app_lock_ui.unlock_error = Some(format_verify_error(outcome));
+                self.app_lock_ui.focus_requested = true;
+            }
+        }
+    }
+
+    pub(super) fn handle_app_lock_configured(
+        &mut self,
+        ctx: &egui::Context,
+        result: Result<AppLockConfig, String>,
+        is_onboarding: bool,
+    ) {
+        match result {
+            Ok(cfg) => {
+                self.app_lock_config = cfg;
+                set_idle_lock_timeout_secs(self.app_lock_config.idle_timeout_secs);
+                self.app_lock_ui.corrupted_config = false;
+                self.app_lock_ui.reset_settings_drafts();
+                if is_onboarding {
+                    ctx.data_mut(|d| {
+                        d.remove_temp::<AppLockSetupModalState>(Id::new(APP_LOCK_SETUP_STATE_KEY));
+                    });
+                } else {
+                    save_ctx_temp(
+                        ctx,
+                        APP_LOCK_SETTINGS_UI_KEY,
+                        AppLockSettingsFormUi::default(),
+                    );
+                }
+                self.show_toast("Đã bật khoá bảo mật ứng dụng");
+            }
+            Err(err) => {
+                if is_onboarding {
+                    let mut st =
+                        load_ctx_temp::<AppLockSetupModalState>(ctx, APP_LOCK_SETUP_STATE_KEY);
+                    st.error = Some(err);
+                    save_ctx_temp(ctx, APP_LOCK_SETUP_STATE_KEY, st);
+                } else {
+                    self.app_lock_ui.settings_error = Some(err);
+                }
+            }
+        }
+    }
+
+    pub(super) fn handle_app_lock_changed(
+        &mut self,
+        ctx: &egui::Context,
+        cfg: AppLockConfig,
+        outcome: Result<ChangePasscodeOutcome, String>,
+    ) {
+        self.app_lock_config = cfg;
+        match outcome {
+            Ok(ChangePasscodeOutcome::Changed) => {
+                self.app_lock_ui.reset_settings_drafts();
+                save_ctx_temp(
+                    ctx,
+                    APP_LOCK_SETTINGS_UI_KEY,
+                    AppLockSettingsFormUi::default(),
+                );
+                self.show_toast("Đã đổi mã khoá ứng dụng");
+            }
+            Ok(ChangePasscodeOutcome::InvalidNew(msg)) => {
+                self.app_lock_ui.settings_error = Some(msg.to_string());
+                let mut form_ui =
+                    load_ctx_temp::<AppLockSettingsFormUi>(ctx, APP_LOCK_SETTINGS_UI_KEY);
+                form_ui.focus_step = Some(1);
+                save_ctx_temp(ctx, APP_LOCK_SETTINGS_UI_KEY, form_ui);
+            }
+            Ok(ChangePasscodeOutcome::VerifyFailed(ver_outcome)) => {
+                self.app_lock_ui.draft_current.clear();
+                self.app_lock_ui.settings_error = Some(format_verify_error(ver_outcome));
+                let mut form_ui =
+                    load_ctx_temp::<AppLockSettingsFormUi>(ctx, APP_LOCK_SETTINGS_UI_KEY);
+                form_ui.focus_step = Some(0);
+                save_ctx_temp(ctx, APP_LOCK_SETTINGS_UI_KEY, form_ui);
+                let now = crate::login::unix_now();
+                if self.app_lock_config.remaining_lockout_secs(now) > 0 {
+                    ctx.request_repaint_after(Duration::from_millis(500));
+                }
+            }
+            Err(err) => {
+                self.app_lock_ui.settings_error = Some(err);
+            }
+        }
+    }
+
+    pub(super) fn handle_app_lock_disabled(
+        &mut self,
+        ctx: &egui::Context,
+        cfg: AppLockConfig,
+        outcome: VerifyOutcome,
+        remove_err: Option<String>,
+    ) {
+        match outcome {
+            VerifyOutcome::Unlocked => {
+                if let Some(err) = remove_err {
+                    crate::logger::log_error("app_lock", &err);
+                    self.app_lock_ui.settings_error = Some(err);
+                } else {
+                    self.app_lock_config = AppLockConfig::default();
+                    set_idle_lock_timeout_secs(0);
+                    self.app_lock_ui.corrupted_config = false;
+                    self.app_lock_ui.reset_settings_drafts();
+                    save_ctx_temp(
+                        ctx,
+                        APP_LOCK_SETTINGS_UI_KEY,
+                        AppLockSettingsFormUi::default(),
+                    );
+                    self.show_toast("Đã tắt khoá bảo mật");
+                }
+            }
+            VerifyOutcome::Wrong { .. } | VerifyOutcome::LockedOut { .. } => {
+                self.app_lock_config = cfg;
+                self.app_lock_ui.settings_error = Some(format_verify_error(outcome));
+                let mut form_ui =
+                    load_ctx_temp::<AppLockSettingsFormUi>(ctx, APP_LOCK_SETTINGS_UI_KEY);
+                form_ui.focus_step = Some(0);
+                save_ctx_temp(ctx, APP_LOCK_SETTINGS_UI_KEY, form_ui);
+                let now = crate::login::unix_now();
+                if self.app_lock_config.remaining_lockout_secs(now) > 0 {
+                    ctx.request_repaint_after(Duration::from_millis(500));
+                }
+            }
+        }
+    }
 }

@@ -51,7 +51,8 @@ pub fn extract_text(bytes: &[u8], ext: &str) -> Result<String, String> {
     )
 }
 
-fn extract_text_with_zip_budget(
+#[doc(hidden)]
+pub fn extract_text_with_zip_budget(
     bytes: &[u8],
     ext: &str,
     mut budget: ZipPreviewBudget,
@@ -178,14 +179,16 @@ fn extract_pdf(bytes: &[u8]) -> Result<String, String> {
     pdf_extract::extract_text_from_mem(bytes).map_err(|e| format!("Không đọc được PDF: {e}"))
 }
 
+#[doc(hidden)]
 #[derive(Clone, Copy)]
-struct ZipPreviewBudget {
-    entry_limit: u64,
-    remaining: u64,
+pub struct ZipPreviewBudget {
+    pub entry_limit: u64,
+    pub remaining: u64,
 }
 
 impl ZipPreviewBudget {
-    fn copy_entry(
+    #[doc(hidden)]
+    pub fn copy_entry(
         &mut self,
         input: impl Read,
         declared_size: u64,
@@ -404,9 +407,10 @@ fn render_sheet(xml: &str, shared: &[String]) -> Vec<String> {
                         flush_row(&mut cells, &mut rows);
                     }
                 } else if local_name_eq(&e, "c") {
-                    cell_is_shared = e.attributes().filter_map(|a| a.ok()).any(|a| {
-                        a.key.as_ref() == "t" && a.value.as_ref() == "s"
-                    });
+                    cell_is_shared = e
+                        .attributes()
+                        .filter_map(|a| a.ok())
+                        .any(|a| a.key.as_ref() == "t" && a.value.as_ref() == "s");
                     value.clear();
                 } else if local_name_eq(&e, "v") || local_name_eq(&e, "t") {
                     in_value = true;
@@ -697,9 +701,9 @@ fn read_i32_le(b: &[u8], off: usize) -> Option<i32> {
 /// Decode single-byte Windows-1252 buffer into UTF-8.
 fn decode_cp1252(bytes: &[u8]) -> String {
     const MAP_80_9F: [char; 32] = [
-        '€', '\u{0081}', '‚', 'ƒ', '„', '…', '†', '‡', 'ˆ', '‰', 'Š', '‹', 'Œ', '\u{008D}',
-        'Ž', '\u{008F}', '\u{0090}', '‘', '’', '“', '”', '•', '–', '—', '˜', '™', 'š', '›',
-        'œ', '\u{009D}', 'ž', 'Ÿ',
+        '€', '\u{0081}', '‚', 'ƒ', '„', '…', '†', '‡', 'ˆ', '‰', 'Š', '‹', 'Œ', '\u{008D}', 'Ž',
+        '\u{008F}', '\u{0090}', '‘', '’', '“', '”', '•', '–', '—', '˜', '™', 'š', '›', 'œ',
+        '\u{009D}', 'ž', 'Ÿ',
     ];
     let mut out = String::with_capacity(bytes.len());
     for &b in bytes {
@@ -714,7 +718,9 @@ fn decode_cp1252(bytes: &[u8]) -> String {
 
 fn decode_utf16_le(bytes: &[u8]) -> String {
     let units = bytes
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|c| u16::from_le_bytes([c[0], c[1]]));
     char::decode_utf16(units)
         .map(|r| r.unwrap_or(char::REPLACEMENT_CHARACTER))
@@ -766,7 +772,9 @@ fn parse_doc_piece_table<R: std::io::Read + std::io::Seek>(
     let cslw = read_u16_le(word, pos)? as usize;
     let rg_lw_pos = pos + 2;
     let ccp_text = if cslw >= 4 {
-        read_i32_le(word, rg_lw_pos + 12).map(|v| v.max(0) as u32).unwrap_or(0)
+        read_i32_le(word, rg_lw_pos + 12)
+            .map(|v| v.max(0) as u32)
+            .unwrap_or(0)
     } else {
         0
     };
@@ -781,7 +789,11 @@ fn parse_doc_piece_table<R: std::io::Read + std::io::Seek>(
     if lcb_clx == 0 {
         return None;
     }
-    let table_name = if (flags & 0x0200) != 0 { "/1Table" } else { "/0Table" };
+    let table_name = if (flags & 0x0200) != 0 {
+        "/1Table"
+    } else {
+        "/0Table"
+    };
     let table = read_cfb_stream(comp, table_name)?;
     let clx = table.get(fc_clx..fc_clx.checked_add(lcb_clx)?)?;
 
@@ -849,7 +861,23 @@ fn extract_ole_readable_text(data: &[u8]) -> String {
         let ch_opt = char::from_u32(code as u32);
         let is_readable = ch_opt.is_some_and(|c| {
             c.is_alphanumeric()
-                || matches!(c, ' ' | '\t' | '\n' | '\r' | '.' | ',' | ':' | ';' | '-' | '/' | '(' | ')' | '%' | '!' | '?')
+                || matches!(
+                    c,
+                    ' ' | '\t'
+                        | '\n'
+                        | '\r'
+                        | '.'
+                        | ','
+                        | ':'
+                        | ';'
+                        | '-'
+                        | '/'
+                        | '('
+                        | ')'
+                        | '%'
+                        | '!'
+                        | '?'
+                )
         });
         if is_readable && code >= 0x20 || matches!(code, 0x0D | 0x0A | 0x09) {
             cur_utf16.push(code);
@@ -949,12 +977,26 @@ fn walk_ppt_records(
             }
             if rec_type == 0x03EE {
                 let mut slide_lines = Vec::new();
-                walk_ppt_records(payload, true, &mut slide_lines, slides, loose_atoms, depth + 1);
+                walk_ppt_records(
+                    payload,
+                    true,
+                    &mut slide_lines,
+                    slides,
+                    loose_atoms,
+                    depth + 1,
+                );
                 if !slide_lines.is_empty() {
                     slides.push(slide_lines);
                 }
             } else {
-                walk_ppt_records(payload, in_slide, current_slide, slides, loose_atoms, depth + 1);
+                walk_ppt_records(
+                    payload,
+                    in_slide,
+                    current_slide,
+                    slides,
+                    loose_atoms,
+                    depth + 1,
+                );
             }
         } else if rec_type == 0x0FA0 {
             let text = normalize_multiline(&decode_utf16_le(payload).replace('\r', "\n"));
@@ -1064,218 +1106,4 @@ fn strip_rtf(s: &str) -> String {
         }
     }
     collapsed.trim().to_string()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::io::Write;
-
-    const TOO_LARGE: &str = "File quá lớn để xem trước";
-    const WORD_XML: &[u8] = b"<document><p><t>Hello</t></p></document>";
-    const SLIDE_XML: &[u8] = b"<slide><p><t>Hello</t></p></slide>";
-
-    fn zip_fixture(entries: &[(&str, &[u8])]) -> Vec<u8> {
-        let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
-        let options = zip::write::SimpleFileOptions::default()
-            .compression_method(zip::CompressionMethod::Stored);
-        for (name, contents) in entries {
-            writer.start_file(*name, options).unwrap();
-            writer.write_all(contents).unwrap();
-        }
-        writer.finish().unwrap().into_inner()
-    }
-
-    fn preview_with_limits(
-        bytes: &[u8],
-        ext: &str,
-        entry_limit: u64,
-        total_limit: u64,
-    ) -> Result<String, String> {
-        extract_text_with_zip_budget(
-            bytes,
-            ext,
-            ZipPreviewBudget {
-                entry_limit,
-                remaining: total_limit,
-            },
-        )
-    }
-
-    #[test]
-    fn docx_preview_accepts_entry_at_limit() {
-        let file = zip_fixture(&[("word/document.xml", WORD_XML)]);
-        let size = WORD_XML.len() as u64;
-        assert_eq!(
-            preview_with_limits(&file, "docx", size, size).unwrap(),
-            "Hello"
-        );
-    }
-
-    #[test]
-    fn docx_preview_rejects_entry_one_byte_over_limit() {
-        let file = zip_fixture(&[("word/document.xml", WORD_XML)]);
-        let size = WORD_XML.len() as u64;
-        assert_eq!(
-            preview_with_limits(&file, "docx", size - 1, size).unwrap_err(),
-            TOO_LARGE
-        );
-    }
-
-    #[test]
-    fn pptx_preview_rejects_slides_over_total_limit() {
-        let file = zip_fixture(&[
-            ("ppt/slides/slide1.xml", SLIDE_XML),
-            ("ppt/slides/slide2.xml", SLIDE_XML),
-        ]);
-        let size = SLIDE_XML.len() as u64;
-        assert_eq!(
-            preview_with_limits(&file, "pptx", size, 2 * size).unwrap(),
-            "--- Slide 1 ---\nHello\n\n--- Slide 2 ---\nHello"
-        );
-        assert_eq!(
-            preview_with_limits(&file, "pptx", size, 2 * size - 1).unwrap_err(),
-            TOO_LARGE
-        );
-    }
-
-    #[test]
-    fn spreadsheet_preview_rejects_zip_over_total_limit_for_all_spreadsheet_extensions() {
-        let file = zip_fixture(&[("one.xml", b"hello"), ("two.xml", b"world")]);
-        for ext in ["xlsx", "xlsm", "xlsb", "ods", "XLS"] {
-            assert_eq!(
-                preview_with_limits(&file, ext, 5, 9).unwrap_err(),
-                TOO_LARGE,
-                "{ext}"
-            );
-        }
-    }
-
-    #[test]
-    fn spreadsheet_preview_rejects_corrupt_entry_during_preflight() {
-        let mut file = zip_fixture(&[("unused.xml", b"preview payload")]);
-        let start = file
-            .windows(b"preview payload".len())
-            .position(|window| window == b"preview payload")
-            .unwrap();
-        file[start] ^= 1;
-
-        let error = preview_with_limits(&file, "xlsx", 128, 256).unwrap_err();
-        assert!(error.starts_with("Không đọc được unused.xml"), "{error}");
-    }
-
-    #[test]
-    fn xlsx_preview_reads_named_sheet_through_calamine() {
-        let file = zip_fixture(&[
-            (
-                "_rels/.rels",
-                br#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>"#,
-            ),
-            (
-                "xl/workbook.xml",
-                br#"<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Example" sheetId="1" r:id="rId1"/></sheets></workbook>"#,
-            ),
-            (
-                "xl/_rels/workbook.xml.rels",
-                br#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>"#,
-            ),
-            (
-                "xl/worksheets/sheet1.xml",
-                br#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>Hello</t></is></c></row></sheetData></worksheet>"#,
-            ),
-        ]);
-
-        assert_eq!(
-            extract_text(&file, "xlsx").unwrap(),
-            "=== [Sheet: Example] ===\nHello"
-        );
-    }
-
-    #[test]
-    fn docx_preview_stops_reading_at_one_byte_over_limit() {
-        let mut budget = ZipPreviewBudget {
-            entry_limit: 3,
-            remaining: 8,
-        };
-        let mut input = Cursor::new(b"abcde");
-        assert_eq!(
-            budget
-                .copy_entry(&mut input, 2, "example", &mut io::sink())
-                .unwrap_err(),
-            TOO_LARGE
-        );
-        assert_eq!(input.position(), 4);
-    }
-
-    #[test]
-    fn docx_preview_charges_larger_declared_size_to_total() {
-        let mut budget = ZipPreviewBudget {
-            entry_limit: 4,
-            remaining: 4,
-        };
-        budget
-            .copy_entry(&b"a"[..], 3, "first", &mut io::sink())
-            .unwrap();
-
-        let mut input = Cursor::new(b"bc");
-        assert_eq!(
-            budget
-                .copy_entry(&mut input, 2, "second", &mut io::sink())
-                .unwrap_err(),
-            TOO_LARGE
-        );
-        assert_eq!(input.position(), 0);
-    }
-
-    #[test]
-    fn xlsx_preview_keeps_raw_xml_fallback() {
-        let file = zip_fixture(&[(
-            "xl/worksheets/sheet1.xml",
-            br#"<worksheet><sheetData><row><c r="A1"><v>42</v></c></row></sheetData></worksheet>"#,
-        )]);
-
-        assert_eq!(
-            extract_text(&file, "xlsx").unwrap(),
-            "=== [Sheet: Sheet1] ===\n42"
-        );
-    }
-
-    #[test]
-    fn xls_preview_reads_ole_workbook() {
-        fn record(workbook: &mut Vec<u8>, id: u16, data: &[u8]) {
-            workbook.extend_from_slice(&id.to_le_bytes());
-            workbook.extend_from_slice(&(data.len() as u16).to_le_bytes());
-            workbook.extend_from_slice(data);
-        }
-
-        let mut workbook = Vec::new();
-        let mut sheet = Vec::new();
-        record(&mut sheet, 0x0809, &[0, 6, 0x10, 0]);
-        let mut number = vec![0; 6];
-        number.extend_from_slice(&42.0_f64.to_le_bytes());
-        record(&mut sheet, 0x0203, &number);
-        record(&mut sheet, 0x000A, &[]);
-
-        record(&mut workbook, 0x0809, &[0, 6, 5, 0]);
-        // The sheet starts after the globals BOF, BoundSheet8 and EOF records.
-        let mut bound_sheet = 31_u32.to_le_bytes().to_vec();
-        bound_sheet.extend_from_slice(b"\0\0\x07\0Example");
-        record(&mut workbook, 0x0085, &bound_sheet);
-        record(&mut workbook, 0x000A, &[]);
-        assert_eq!(workbook.len(), 31);
-        workbook.extend_from_slice(&sheet);
-
-        let mut compound = cfb::CompoundFile::create(Cursor::new(Vec::new())).unwrap();
-        compound
-            .create_stream("/Workbook")
-            .unwrap()
-            .write_all(&workbook)
-            .unwrap();
-        let bytes = compound.into_inner().into_inner();
-
-        assert_eq!(
-            extract_text(&bytes, "xls").unwrap(),
-            "=== [Sheet: Example] ===\n42"
-        );
-    }
 }

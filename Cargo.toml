@@ -44,6 +44,8 @@ lzma-rs = "0.3.0"
 zstd = "0.14.3"
 wasmtime = { version = "50.0.1", default-features = false, features = ["runtime", "cranelift", "std", "anyhow"] }
 getrandom = { version = "0.3", features = ["std"] }
+subtle = "2.6.1"
+zeroize = { version = "1.9.1", features = ["derive"] }
 zip = "9.4.2"
 quick-xml = "0.42.0"
 pdf-extract = "0.12.1"
@@ -107,6 +109,14 @@ path = "src/bin/call_probe.rs"
 name = "view_feed"
 path = "src/bin/view_feed.rs"
 
+[[bin]]
+name = "decrypt_capture"
+path = "src/bin/decrypt_capture.rs"
+
+[[bin]]
+name = "sync_probe"
+path = "src/bin/sync_probe.rs"
+
 [package.metadata.deb]
 name = "ctdozlite"
 maintainer = "TIPC1110 <tienichpc1110@gmail.com>"
@@ -118,7 +128,6 @@ section = "net"
 priority = "optional"
 assets = [
     ["target/release/ctdozlite", "usr/bin/", "755"],
-    ["packaging/linux/ctdozlite", "usr/bin/", "755"],
     ["packaging/linux/ctdozlite.desktop", "usr/share/applications/", "644"],
     ["src/assets/app_icon.png", "usr/share/icons/hicolor/256x256/apps/ctdozlite.png", "644"],
     ["README.md", "usr/share/doc/ctdozlite/README.md", "644"],

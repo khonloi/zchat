@@ -46,7 +46,7 @@ impl UnreadState {
         self.unread_ids.len()
     }
     pub fn is_muted(&self) -> bool {
-        self.is_muted_at(crate::login::unix_now() as i64)
+        self.is_muted_at(crate::login::unix_now())
     }
 
     /// Returns whether this thread is muted at `now_unix` seconds.
@@ -349,9 +349,9 @@ pub fn is_muted_state(
         return false;
     }
     let has_expired_settings = !muted_threads.is_empty()
-        && muted_threads
-            .iter()
-            .any(|(k, &u)| !is_mute_until_active(u, now_unix) && mute_key_matches(k, thread_id, is_group));
+        && muted_threads.iter().any(|(k, &u)| {
+            !is_mute_until_active(u, now_unix) && mute_key_matches(k, thread_id, is_group)
+        });
     !has_expired_settings
 }
 
@@ -636,7 +636,7 @@ fn parse_mute_entry(entry: &Value, now_unix: i64) -> Option<ParsedMuteEntry> {
 
 /// Complete read-only mute snapshots use mode 1 and duration -1 for indefinite mute.
 pub fn merge_mute_metadata(threads: &mut [Thread], data: &Value) {
-    merge_mute_metadata_at(threads, data, crate::login::unix_now() as i64);
+    merge_mute_metadata_at(threads, data, crate::login::unix_now());
 }
 
 /// Deterministic `merge_mute_metadata` at an explicit `now_unix` timestamp.
@@ -706,7 +706,6 @@ pub fn extract_mute_map(data: &Value, now_unix: i64) -> Option<HashMap<String, i
     }
     Some(map)
 }
-
 
 /// Complete read-only manual-mark snapshot. No conversations are created by this adapter.
 #[derive(Debug, Clone, PartialEq, Eq)]

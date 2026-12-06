@@ -66,19 +66,21 @@ pub const CMD_SYNC_MOBILE_WAKE_UP: u16 = 592;
 
 static WS_OUTBOUND_TX: std::sync::Mutex<Option<mpsc::UnboundedSender<Vec<u8>>>> =
     std::sync::Mutex::new(None);
-static WS_ACTIVE_AUTHED: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
+static WS_ACTIVE_AUTHED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static WS_ACTIVE_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// True while the active account's `zpw_ws` WebSocket is connected and authenticated.
 pub fn is_connected() -> bool {
     WS_ACTIVE_AUTHED.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-struct ActiveConnGuard(bool);
+struct ActiveConnGuard(Option<u64>);
 impl Drop for ActiveConnGuard {
     fn drop(&mut self) {
-        if self.0 {
-            WS_ACTIVE_AUTHED.store(false, std::sync::atomic::Ordering::Relaxed);
+        if let Some(gen) = self.0 {
+            if WS_ACTIVE_GEN.load(std::sync::atomic::Ordering::SeqCst) == gen {
+                WS_ACTIVE_AUTHED.store(false, std::sync::atomic::Ordering::Relaxed);
+            }
         }
     }
 }
@@ -225,6 +227,25 @@ fn percent_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+const MAX_WS_DECOMPRESSED_BYTES: usize = 16 * 1024 * 1024;
+
+fn read_capped<R: std::io::Read>(mut reader: R, max_bytes: usize) -> Result<Vec<u8>> {
+    use std::io::Read;
+    let mut out = Vec::new();
+    (&mut reader)
+        .take((max_bytes + 1) as u64)
+        .read_to_end(&mut out)?;
+    if out.len() > max_bytes {
+        bail!("ws inflate exceeded {max_bytes} byte cap");
+    }
+    Ok(out)
+}
+
+/// Inflate a compressed WebSocket payload (gzip/zlib/raw-deflate) with a 16 MiB cap.
+pub fn inflate_payload(buf: &[u8]) -> Result<Vec<u8>> {
+    inflate(buf)
+}
+
 /// Inflate a decrypted payload.
 ///
 /// [O] The server sends **gzip** (`1f 8b 08 …`) for `encrypt` 2/3; the JS side calls a generic
@@ -236,7 +257,8 @@ fn inflate(buf: &[u8]) -> Result<Vec<u8>> {
         let head: String = buf.iter().take(12).map(|b| format!("{b:02x}")).collect();
         trace(format!("inflate input {} bytes head={head}", buf.len()));
     }
-    let attempts: [(&str, fn(&[u8]) -> Box<dyn Read + '_>); 2] = [
+    type InflateAttempt<'a> = (&'static str, fn(&'a [u8]) -> Box<dyn Read + 'a>);
+    let attempts: [InflateAttempt<'_>; 2] = [
         ("gzip", |b| Box::new(flate2::read::GzDecoder::new(b))),
         ("zlib", |b| Box::new(flate2::read::ZlibDecoder::new(b))),
     ];
@@ -248,18 +270,26 @@ fn inflate(buf: &[u8]) -> Result<Vec<u8>> {
     let mut last_err: Option<anyhow::Error> = None;
     for idx in order {
         let (name, make) = attempts[idx];
-        let mut out = Vec::new();
-        match make(buf).read_to_end(&mut out) {
-            Ok(_) if !out.is_empty() => {
-                trace(format!("inflate ok via {name}: {} -> {} bytes", buf.len(), out.len()));
+        match read_capped(make(buf), MAX_WS_DECOMPRESSED_BYTES) {
+            Ok(out) if !out.is_empty() => {
+                trace(format!(
+                    "inflate ok via {name}: {} -> {} bytes",
+                    buf.len(),
+                    out.len()
+                ));
                 return Ok(out);
             }
             Ok(_) => last_err = Some(anyhow!("{name}: empty output")),
+            Err(e) if e.to_string().contains("exceeded") => {
+                return Err(anyhow!("{name}: {e}"));
+            }
             Err(e) => last_err = Some(anyhow!("{name}: {e}")),
         }
     }
-    let mut out = Vec::new();
-    flate2::read::DeflateDecoder::new(buf).read_to_end(&mut out)?;
+    let out = read_capped(
+        flate2::read::DeflateDecoder::new(buf),
+        MAX_WS_DECOMPRESSED_BYTES,
+    )?;
     if out.is_empty() {
         return Err(last_err.unwrap_or_else(|| anyhow!("empty inflate output")));
     }
@@ -361,7 +391,7 @@ fn build_url(sess: &Session, endpoint_idx: usize) -> String {
                 Some(endpoints[endpoint_idx % endpoints.len()].clone())
             }
         })
-        .unwrap_or_else(|| "wss://ws1-msg.chat.zalo.me".to_string());
+        .unwrap_or_else(|| crate::endpoints::WS1_MSG_CHAT.to_string());
     // The server's `zlpws` front end answers `501 Not Implemented` to a request line with an
     // empty path (`GET ?zpw_ver=...`), so always send an explicit `/`.
     let (host, query) = match base.split_once('?') {
@@ -390,7 +420,10 @@ fn build_url(sess: &Session, endpoint_idx: usize) -> String {
 fn queues_from_auth(auth: &Value) -> Vec<(u16, u8)> {
     let mut out: Vec<(u16, u8)> = Vec::new();
     for key in ["ctrl_qCmds", "qCmds"] {
-        if let Some(arr) = auth.pointer(&format!("/data/{key}")).and_then(|v| v.as_array()) {
+        if let Some(arr) = auth
+            .pointer(&format!("/data/{key}"))
+            .and_then(|v| v.as_array())
+        {
             for q in arr {
                 let cmd = q.get("cmd").and_then(|v| v.as_u64());
                 let sub = q.get("subCmd").and_then(|v| v.as_u64()).unwrap_or(0);
@@ -428,7 +461,9 @@ pub fn extract_queue_cursor(cmd: u16, sub_cmd: u8, payload: &Value) -> Option<Va
             return Some(v.clone());
         }
     }
-    let controls = payload.pointer("/data/controls").and_then(Value::as_array)?;
+    let controls = payload
+        .pointer("/data/controls")
+        .and_then(Value::as_array)?;
     let mut best: Option<(u64, String)> = None;
     for item in controls {
         let Some(raw) = item.get("actionId") else {
@@ -476,13 +511,7 @@ pub fn pull_frame_with_cursor(
     encode_frame(cmd, sub_cmd, 1, Some(&data))
 }
 
-fn pull_next_frame(
-    cmd: u16,
-    sub_cmd: u8,
-    req_id: &str,
-    last_id: Value,
-    pre_ids: Value,
-) -> Vec<u8> {
+fn pull_next_frame(cmd: u16, sub_cmd: u8, req_id: &str, last_id: Value, pre_ids: Value) -> Vec<u8> {
     let data = json!({
         "first": false,
         "reqId": req_id,
@@ -514,27 +543,42 @@ enum SocketRole {
     Passive,
 }
 
+enum RunOutcome {
+    Closed { reason: String, authed: bool },
+    AuthRejected(String),
+}
+
 fn spawn_with_role(sess: Session, role: SocketRole) -> mpsc::UnboundedReceiver<WsEvent> {
     let (tx, rx) = mpsc::unbounded_channel();
     tokio::spawn(async move {
         let mut backoff = 2u64;
         let mut endpoint_idx = 0usize;
-        // Task-owned cursor table (single-writer, no lock) preserved across reconnects.
         let mut queue_cursors: std::collections::HashMap<(u16, u8), Value> =
             std::collections::HashMap::new();
         loop {
             match run_once(&sess, &tx, endpoint_idx, role, &mut queue_cursors).await {
-                Ok(reason) => trace(format!("closed: {reason}")),
+                Ok(RunOutcome::Closed { reason, authed }) => {
+                    trace(format!("closed: {reason}"));
+                    if authed {
+                        backoff = 2;
+                    }
+                }
+                Ok(RunOutcome::AuthRejected(msg)) => {
+                    trace(format!("auth rejected (fail-closed): {msg}"));
+                    break;
+                }
                 Err(e) => trace(format!("error: {e:#}")),
             }
             if tx.is_closed() {
                 break;
             }
-            // `3002 NOT_FOUND_WORKER` means this shard does not host the session; rotate.
             endpoint_idx = endpoint_idx.wrapping_add(1);
+            let mut rnd = [0u8; 2];
+            let _ = getrandom::fill(&mut rnd);
+            let jitter_ms = u64::from(u16::from_le_bytes(rnd)) % 500;
             tokio::select! {
                 _ = tx.closed() => break,
-                _ = tokio::time::sleep(Duration::from_secs(backoff)) => {}
+                _ = tokio::time::sleep(Duration::from_secs(backoff) + Duration::from_millis(jitter_ms)) => {}
             }
             backoff = (backoff * 2).min(30);
         }
@@ -548,35 +592,45 @@ async fn run_once(
     endpoint_idx: usize,
     role: SocketRole,
     queue_cursors: &mut std::collections::HashMap<(u16, u8), Value>,
-) -> Result<String> {
+) -> Result<RunOutcome> {
     let url = build_url(sess, endpoint_idx);
+    if url.starts_with("ws://") {
+        bail!("refusing plaintext ws:// WebSocket URL");
+    }
     trace(format!("connect {url}"));
 
     let mut req = url.clone().into_client_request()?;
     {
         let h = req.headers_mut();
-        if let Some(sek) = sess.zpw_sek.as_deref().filter(|s| !s.is_empty()) {
-            h.insert(
-                COOKIE,
-                HeaderValue::from_str(&format!("zpw_sek={sek}; _zlang=vi"))?,
-            );
-            h.insert("zpw_sek", HeaderValue::from_str(sek)?);
+        if crate::endpoints::is_trusted_zalo_wss_url(&url) {
+            if let Some(sek) = sess.zpw_sek.as_deref().filter(|s| !s.is_empty()) {
+                h.insert(
+                    COOKIE,
+                    HeaderValue::from_str(&format!("zpw_sek={sek}; _zlang=vi"))?,
+                );
+                h.insert("zpw_sek", HeaderValue::from_str(sek)?);
+            }
         }
-        h.insert(ORIGIN, HeaderValue::from_static("https://chat.zalo.me"));
+        h.insert(
+            ORIGIN,
+            HeaderValue::from_static(crate::endpoints::CHAT_ORIGIN),
+        );
         h.insert(USER_AGENT, HeaderValue::from_static(UA));
     }
 
-    let (mut ws, resp) = match connect_async(req).await {
-        Ok(pair) => pair,
-        Err(tokio_tungstenite::tungstenite::Error::Http(resp)) => {
-            let mut detail = format!("handshake status {}", resp.status());
-            for (k, v) in resp.headers() {
-                detail.push_str(&format!("\n  {k}: {}", v.to_str().unwrap_or("<bin>")));
+    let (mut ws, resp) =
+        match tokio::time::timeout(Duration::from_secs(15), connect_async(req)).await {
+            Ok(Ok(pair)) => pair,
+            Ok(Err(tokio_tungstenite::tungstenite::Error::Http(resp))) => {
+                let mut detail = format!("handshake status {}", resp.status());
+                for (k, v) in resp.headers() {
+                    detail.push_str(&format!("\n  {k}: {}", v.to_str().unwrap_or("<bin>")));
+                }
+                bail!("{detail}");
             }
-            bail!("{detail}");
-        }
-        Err(e) => return Err(e.into()),
-    };
+            Ok(Err(e)) => return Err(e.into()),
+            Err(_) => bail!("ws connect timeout (15s)"),
+        };
     trace(format!("handshake {}", resp.status()));
 
     const MAX_PENDING_OUTBOUND: usize = 32;
@@ -586,12 +640,15 @@ async fn run_once(
     let mut req_id = 0u64;
     let mut ping = tokio::time::interval(Duration::from_secs(PING_SECS));
     ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    ping.tick().await; // consume the immediate first tick
+    ping.tick().await;
 
-    // A passive socket keeps its sender private: `_out_tx` stays alive so `out_rx`
-    // simply never yields, and the global outbound slot keeps pointing at the active socket.
     let (out_tx, mut out_rx) = mpsc::unbounded_channel::<Vec<u8>>();
-    let _conn_guard = ActiveConnGuard(role == SocketRole::Active);
+    let active_gen = if role == SocketRole::Active {
+        Some(WS_ACTIVE_GEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1)
+    } else {
+        None
+    };
+    let _conn_guard = ActiveConnGuard(active_gen);
     let _out_tx = match role {
         SocketRole::Active => {
             if let Ok(mut g) = WS_OUTBOUND_TX.lock() {
@@ -602,23 +659,22 @@ async fn run_once(
         SocketRole::Passive => Some(out_tx),
     };
     loop {
+        let read_deadline = Duration::from_secs(if authed { PING_SECS * 3 } else { 20 });
         tokio::select! {
-            // The owner dropped the receiver (account switched or removed): close the
-            // connection instead of keeping a second session alive for that account.
             _ = tx.closed() => {
-                return Ok("receiver dropped".into());
+                return Ok(RunOutcome::Closed { reason: "receiver dropped".into(), authed });
             }
             _ = ping.tick() => {
                 if authed {
                     let body = json!({ "eventId": now_ms() });
                     let f = encode_frame(CMD_PING, SUB_KEEP_CONNECTION, 1, Some(&body));
-                    ws.send(Message::Binary(f.into())).await?;
+                    ws.send(Message::Binary(f)).await?;
                     trace("-> ping");
                 }
             }
             Some(frame) = out_rx.recv() => {
                 if authed {
-                    ws.send(Message::Binary(frame.into())).await?;
+                    ws.send(Message::Binary(frame)).await?;
                     trace("-> outbound ws frame");
                 } else if pending_outbound.len() < MAX_PENDING_OUTBOUND {
                     pending_outbound.push(frame);
@@ -627,9 +683,12 @@ async fn run_once(
                     trace("dropped outbound ws frame (pre-auth queue full)");
                 }
             }
-            incoming = ws.next() => {
+            res = tokio::time::timeout(read_deadline, ws.next()) => {
+                let Ok(incoming) = res else {
+                    return Ok(RunOutcome::Closed { reason: "read liveness timeout".into(), authed });
+                };
                 let Some(incoming) = incoming else {
-                    return Ok("eof".into());
+                    return Ok(RunOutcome::Closed { reason: "eof".into(), authed });
                 };
                 let incoming = incoming?;
                 let buf = match incoming {
@@ -642,7 +701,9 @@ async fn run_once(
                         ws.send(Message::Pong(p)).await?;
                         continue;
                     }
-                    Message::Close(c) => return Ok(format!("close {c:?}")),
+                    Message::Close(c) => {
+                        return Ok(RunOutcome::Closed { reason: format!("close {c:?}"), authed });
+                    }
                     _ => continue,
                 };
 
@@ -668,17 +729,24 @@ async fn run_once(
                             ));
                         }
                     }
-                    let raw = envelope.get("data").and_then(|v| v.as_str()).unwrap_or_default();
-                    let plain = decrypt_payload(cipher_key.as_deref(), encrypt, raw)?;
+                    let raw = envelope.get("data").and_then(|v| v.as_str()).unwrap_or_default().to_string();
+                    let ck = cipher_key.clone();
+                    let plain = tokio::task::spawn_blocking(move || {
+                        decrypt_payload(ck.as_deref(), encrypt, &raw)
+                    })
+                    .await??;
                     let text = String::from_utf8_lossy(&plain).into_owned();
                     trace(format!("auth body {}", truncate(&text, 1200)));
                     let auth: Value = serde_json::from_str(&text)?;
                     if auth.get("error_code").and_then(|v| v.as_i64()) != Some(0) {
-                        return Err(anyhow!("auth rejected: {text}"));
+                        let _ = tx.send(WsEvent { cmd, sub_cmd, version, payload: auth });
+                        return Ok(RunOutcome::AuthRejected(text));
                     }
                     authed = true;
-                    if role == SocketRole::Active {
-                        WS_ACTIVE_AUTHED.store(true, std::sync::atomic::Ordering::Relaxed);
+                    if let Some(gen) = active_gen {
+                        if WS_ACTIVE_GEN.load(std::sync::atomic::Ordering::SeqCst) == gen {
+                            WS_ACTIVE_AUTHED.store(true, std::sync::atomic::Ordering::Relaxed);
+                        }
                     }
                     let _ = tx.send(WsEvent { cmd, sub_cmd, version, payload: auth.clone() });
 
@@ -687,13 +755,13 @@ async fn run_once(
                         req_id += 1;
                         let cursor = queue_cursors.get(&(qcmd, qsub));
                         ws.send(Message::Binary(
-                            pull_frame_with_cursor(qcmd, qsub, &id, cursor).into(),
+                            pull_frame_with_cursor(qcmd, qsub, &id, cursor),
                         ))
                         .await?;
                         trace(format!("-> pull {qcmd}_{qsub} {id}"));
                     }
                     for queued in pending_outbound.drain(..) {
-                        ws.send(Message::Binary(queued.into())).await?;
+                        ws.send(Message::Binary(queued)).await?;
                         trace("-> flushed queued outbound ws frame");
                     }
                     continue;
@@ -702,11 +770,19 @@ async fn run_once(
                 let payload = if encrypt == 0 {
                     envelope.clone()
                 } else {
-                    match envelope.get("data").and_then(|v| v.as_str()) {
-                        Some(d) => decrypt_payload(cipher_key.as_deref(), encrypt, d)
+                    match envelope.get("data").and_then(|v| v.as_str()).map(str::to_string) {
+                        Some(d) => {
+                            let ck = cipher_key.clone();
+                            let dec = tokio::task::spawn_blocking(move || {
+                                decrypt_payload(ck.as_deref(), encrypt, &d)
+                                    .ok()
+                                    .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+                            })
+                            .await
                             .ok()
-                            .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
-                            .unwrap_or_else(|| envelope.clone()),
+                            .flatten();
+                            dec.unwrap_or_else(|| envelope.clone())
+                        }
                         None => envelope.clone(),
                     }
                 };
@@ -728,7 +804,7 @@ async fn run_once(
                         });
                         let _ = ws
                             .send(Message::Binary(
-                                encode_frame(CMD_GET_MSG, 0, 1, Some(&get_req)).into(),
+                                encode_frame(CMD_GET_MSG, 0, 1, Some(&get_req)),
                             ))
                             .await;
                         trace(format!("-> get_msg 570_0 {id}"));
@@ -749,7 +825,7 @@ async fn run_once(
                     req_id += 1;
                     let _ = ws
                         .send(Message::Binary(
-                            pull_next_frame(cmd, sub_cmd, &id, last_id, pre_ids).into(),
+                            pull_next_frame(cmd, sub_cmd, &id, last_id, pre_ids),
                         ))
                         .await;
                     trace(format!("-> pull next {qkey} {id}"));
@@ -762,7 +838,10 @@ async fn run_once(
                     crate::logger::log_sync(&format!("WS về cmd={cmd}: {}", payload.to_string().chars().take(400).collect::<String>()));
                 }
                 if tx.send(WsEvent { cmd, sub_cmd, version, payload }).is_err() {
-                    return Ok("receiver dropped".into());
+                    return Ok(RunOutcome::Closed {
+                        reason: "receiver dropped".into(),
+                        authed: true,
+                    });
                 }
             }
         }

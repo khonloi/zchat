@@ -33,6 +33,7 @@
 2. **Xác thực bảo mật (`src/updater.rs`):**
    - Kiểm tra tên tệp chống path traversal (`validate_asset_name`).
    - Giới hạn kích thước tải tối thiểu/tối đa và thời gian chờ (`DownloadLimits`).
-   - Đối chiếu mã băm `SHA-256` và chữ ký định dạng tệp (PE `MZ`, Mach-O/DMG, ELF/AppImage) trước khi ghi đĩa.
-   - Với bản chạy ngay (Portable), thực hiện ghi tạm và tự động hoàn tác (rollback) nếu tiến trình mới khởi chạy thất bại.
+   - Giới hạn nguồn URL cập nhật chỉ chấp nhận `https://` trên các tên miền phát hành chính thức của GitHub (`is_trusted_release_url`).
+   - Đối chiếu mã băm `SHA-256` và chữ ký định dạng tệp (PE `MZ`, Mach-O/DMG, ELF/AppImage) trước khi ghi đĩa; giữ điểm mở rộng `RELEASE_SIGNING_PUBKEY_HEX` cho chữ ký Ed25519 khi khoá phát hành được cấu hình trong CI.
+   - Với bản chạy ngay (Portable) trên cả Windows và Unix, dùng `staging_file` (`create_new(true)`, kiểm tra symlink) và tự động hoàn tác (rollback) nếu tiến trình mới khởi chạy thất bại.
 

@@ -43,7 +43,13 @@ pub fn bridge_dir(data_dir: &std::path::Path, thread_id: &str) -> PathBuf {
     // Sanitize thread id for a directory name.
     let safe: String = thread_id
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
         .collect();
     data_dir.join("bridge").join(safe)
 }
@@ -97,11 +103,69 @@ pub fn ensure_quota(
 }
 
 /// Minimal Telegram Bot API client (long-poll + send). No extra deps.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct TgClient {
     pub base: String,
     pub token: String,
     client: reqwest::Client,
+}
+
+impl std::fmt::Debug for TgClient {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TgClient")
+            .field("base", &self.base)
+            .field("token", &"[REDACTED]")
+            .finish()
+    }
+}
+
+/// Sanitize an untrusted filename into a safe single-component basename.
+pub fn sanitize_bridge_filename(raw: &str, fallback: &str) -> String {
+    let base = raw.rsplit(['/', '\\']).next().unwrap_or(fallback).trim();
+    let cleaned: String = base
+        .chars()
+        .map(|c| {
+            if c.is_control() || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') {
+                '_'
+            } else {
+                c
+            }
+        })
+        .take(120)
+        .collect();
+    let trimmed = cleaned.trim().trim_matches('.');
+    if trimmed.is_empty() || trimmed == "." || trimmed == ".." || trimmed.contains("..") {
+        fallback.to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn redact_token_text(token: &str, text: &str) -> String {
+    if token.is_empty() {
+        text.to_string()
+    } else {
+        text.replace(token, "[REDACTED]")
+    }
+}
+
+const MAX_BRIDGE_MEDIA_BYTES: usize = 50 * 1024 * 1024;
+
+async fn read_capped_bytes(mut resp: reqwest::Response, max_bytes: usize) -> Result<Vec<u8>> {
+    if !resp.status().is_success() {
+        anyhow::bail!("HTTP {}", resp.status());
+    }
+    if resp.content_length().is_some_and(|n| n > max_bytes as u64) {
+        anyhow::bail!("tập tin vượt quá giới hạn {} MB", max_bytes / (1024 * 1024));
+    }
+    let mut out = Vec::new();
+    while let Some(chunk) = resp.chunk().await? {
+        if out.len() + chunk.len() > max_bytes {
+            anyhow::bail!("tập tin vượt quá giới hạn {} MB", max_bytes / (1024 * 1024));
+        }
+        out.extend_from_slice(&chunk);
+    }
+    Ok(out)
 }
 
 impl TgClient {
@@ -127,7 +191,10 @@ impl TgClient {
         let resp = self
             .client
             .get(self.url("getUpdates"))
-            .query(&[("offset", offset.to_string()), ("timeout", timeout_secs.to_string())])
+            .query(&[
+                ("offset", offset.to_string()),
+                ("timeout", timeout_secs.to_string()),
+            ])
             .send()
             .await?;
         if !resp.status().is_success() {
@@ -160,11 +227,14 @@ impl TgClient {
         let v: serde_json::Value = resp.json().await?;
         v.pointer("/result/message_thread_id")
             .and_then(|m| m.as_i64())
-            .ok_or_else(|| anyhow::anyhow!("createForumTopic failed: {}", v.to_string().chars().take(200).collect::<String>()))
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "createForumTopic failed: {}",
+                    v.to_string().chars().take(200).collect::<String>()
+                )
+            })
     }
-
 }
-
 
 /// Outbound Telegram job — queued to preserve order + survive rate-limits.
 /// Album grouping (PR2) batches adjacent photo jobs before flushing.
@@ -216,7 +286,10 @@ pub async fn flush_queue(tg: &TgClient, jobs: Vec<TgJob>, dry_run: bool) -> Vec<
             match r {
                 Ok(mid) => out.push(mid),
                 Err(e) => {
-                    eprintln!("[bridge] tg send FAIL {k}: {e}");
+                    eprintln!(
+                        "[bridge] tg send FAIL {k}: {}",
+                        redact_token_text(&tg.token, &e.to_string())
+                    );
                     out.push(0);
                 }
             }
@@ -228,11 +301,24 @@ pub async fn flush_queue(tg: &TgClient, jobs: Vec<TgJob>, dry_run: bool) -> Vec<
 async fn send_job_with_retry(tg: &TgClient, job: &TgJob, dry_run: bool) -> Result<i64> {
     if dry_run {
         match job {
-            TgJob::Text { chat, thread, text, .. } => {
-                println!("[bridge dry] TG.send chat={chat} topic={thread:?} :: {}", text.chars().take(80).collect::<String>());
+            TgJob::Text {
+                chat, thread, text, ..
+            } => {
+                println!(
+                    "[bridge dry] TG.send chat={chat} topic={thread:?} :: {}",
+                    text.chars().take(80).collect::<String>()
+                );
             }
-            TgJob::File { chat, thread, path, caption, .. } => {
-                println!("[bridge dry] TG.sendFile chat={chat} topic={thread:?} {path} :: {caption}");
+            TgJob::File {
+                chat,
+                thread,
+                path,
+                caption,
+                ..
+            } => {
+                println!(
+                    "[bridge dry] TG.sendFile chat={chat} topic={thread:?} {path} :: {caption}"
+                );
             }
         }
         return Ok(-1);
@@ -240,20 +326,38 @@ async fn send_job_with_retry(tg: &TgClient, job: &TgJob, dry_run: bool) -> Resul
     let mut wait_ms = 1000u64;
     for attempt in 0..5 {
         let r = match job {
-            TgJob::Text { chat, thread, text, reply_to } => {
-                tg.send_text(chat, *thread, text, *reply_to).await
-            }
-            TgJob::File { chat, thread, path, caption, is_photo } => {
-                tg.send_file(chat, *thread, std::path::Path::new(path), caption, *is_photo)
-                    .await
-                    .map(|(mid, _)| mid)
-            }
+            TgJob::Text {
+                chat,
+                thread,
+                text,
+                reply_to,
+            } => tg.send_text(chat, *thread, text, *reply_to).await,
+            TgJob::File {
+                chat,
+                thread,
+                path,
+                caption,
+                is_photo,
+            } => tg
+                .send_file(
+                    chat,
+                    *thread,
+                    std::path::Path::new(path),
+                    caption,
+                    *is_photo,
+                )
+                .await
+                .map(|(mid, _)| mid),
         };
         match r {
             Ok(mid) => return Ok(mid),
             Err(e) => {
                 let s = e.to_string();
-                let retryable = s.contains("429") || s.contains("500") || s.contains("502") || s.contains("503") || s.contains("timeout");
+                let retryable = s.contains("429")
+                    || s.contains("500")
+                    || s.contains("502")
+                    || s.contains("503")
+                    || s.contains("timeout");
                 if !retryable || attempt == 4 {
                     return Err(e);
                 }
@@ -268,15 +372,29 @@ async fn send_job_with_retry(tg: &TgClient, job: &TgJob, dry_run: bool) -> Resul
 impl TgClient {
     /// True if chat is a forum supergroup (topics available).
     pub async fn is_forum(&self, chat: &str) -> bool {
-        let resp = match self.client.get(self.url("getChat")).query(&[("chat_id", chat)]).send().await {
+        let resp = match self
+            .client
+            .get(self.url("getChat"))
+            .query(&[("chat_id", chat)])
+            .send()
+            .await
+        {
             Ok(r) => r,
             Err(_) => return false,
         };
         let v: serde_json::Value = resp.json().await.unwrap_or(serde_json::Value::Null);
-        v.pointer("/result/is_forum").and_then(|b| b.as_bool()).unwrap_or(false)
+        v.pointer("/result/is_forum")
+            .and_then(|b| b.as_bool())
+            .unwrap_or(false)
     }
 
-    pub async fn send_text(&self, chat: &str, thread: Option<i64>, text: &str, reply_to: Option<i64>) -> Result<i64> {
+    pub async fn send_text(
+        &self,
+        chat: &str,
+        thread: Option<i64>,
+        text: &str,
+        reply_to: Option<i64>,
+    ) -> Result<i64> {
         let mut body = serde_json::json!({"chat_id": chat, "text": text});
         if let Some(t) = thread {
             body["message_thread_id"] = t.into();
@@ -284,7 +402,12 @@ impl TgClient {
         if let Some(r) = reply_to {
             body["reply_parameters"] = serde_json::json!({"message_id": r});
         }
-        let resp = self.client.post(self.url("sendMessage")).json(&body).send().await?;
+        let resp = self
+            .client
+            .post(self.url("sendMessage"))
+            .json(&body)
+            .send()
+            .await?;
         Self::msg_id(&resp.json::<serde_json::Value>().await?)
     }
 
@@ -318,12 +441,17 @@ impl TgClient {
         mime: &str,
         bytes: &[u8],
     ) -> Vec<u8> {
+        let strip_hdr = |s: &str| s.replace(['\r', '\n', '"'], "_");
         let mut b = Vec::with_capacity(bytes.len() + 512);
         for (k, v) in fields {
-            b.extend_from_slice(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{k}\"\r\n\r\n{v}\r\n").as_bytes());
+            let safe_k = strip_hdr(k);
+            b.extend_from_slice(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{safe_k}\"\r\n\r\n{v}\r\n").as_bytes());
         }
+        let safe_field = strip_hdr(file_field);
+        let safe_fname = strip_hdr(fname);
+        let safe_mime = strip_hdr(mime);
         b.extend_from_slice(
-            format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{file_field}\"; filename=\"{fname}\"\r\nContent-Type: {mime}\r\n\r\n").as_bytes(),
+            format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{safe_field}\"; filename=\"{safe_fname}\"\r\nContent-Type: {safe_mime}\r\n\r\n").as_bytes(),
         );
         b.extend_from_slice(bytes);
         b.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
@@ -338,15 +466,21 @@ impl TgClient {
         caption: &str,
         is_photo: bool,
     ) -> Result<(i64, String)> {
-        let bytes = std::fs::read(path)
-            .with_context(|| format!("đọc file bridge {}", path.display()))?;
+        let bytes =
+            std::fs::read(path).with_context(|| format!("đọc file bridge {}", path.display()))?;
         let fname = path
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or("file.bin")
             .to_string();
         let mime = Self::guess_mime(path);
-        let boundary = format!("zlite{:x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0));
+        let boundary = format!(
+            "zlite{:x}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        );
         let mut fields = vec![("chat_id", chat), ("caption", caption)];
         let thread_s;
         if let Some(t) = thread {
@@ -361,11 +495,18 @@ impl TgClient {
             &mime,
             &bytes,
         );
-        let method = if is_photo { "sendPhoto" } else { "sendDocument" };
+        let method = if is_photo {
+            "sendPhoto"
+        } else {
+            "sendDocument"
+        };
         let resp = self
             .client
             .post(self.url(method))
-            .header("Content-Type", format!("multipart/form-data; boundary={boundary}"))
+            .header(
+                "Content-Type",
+                format!("multipart/form-data; boundary={boundary}"),
+            )
             .body(body)
             .send()
             .await?;
@@ -385,7 +526,12 @@ impl TgClient {
         v.get("ok")
             .and_then(|o| o.as_bool())
             .filter(|&o| o)
-            .ok_or_else(|| anyhow::anyhow!("telegram ok=false: {}", v.to_string().chars().take(200).collect::<String>()))?;
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "telegram ok=false: {}",
+                    v.to_string().chars().take(200).collect::<String>()
+                )
+            })?;
         v.get("result")
             .and_then(|r| r.get("message_id"))
             .and_then(|m| m.as_i64())
@@ -472,7 +618,17 @@ pub async fn run_bridge_loop(
     owner_id: i64,
     dry_run: bool,
 ) -> Result<()> {
-    run_bridge_loop_inner(session, db_path, data_dir, quota_bytes, topic_map, owner_id, dry_run, false).await
+    run_bridge_loop_inner(
+        session,
+        db_path,
+        data_dir,
+        quota_bytes,
+        topic_map,
+        owner_id,
+        dry_run,
+        false,
+    )
+    .await
 }
 
 /// Full loop with explicit media switch (PR1: text-only default).
@@ -487,7 +643,17 @@ pub async fn run_bridge_loop_full(
     dry_run: bool,
     media: bool,
 ) -> Result<()> {
-    run_bridge_loop_inner(session, db_path, data_dir, quota_bytes, topic_map, owner_id, dry_run, media).await
+    run_bridge_loop_inner(
+        session,
+        db_path,
+        data_dir,
+        quota_bytes,
+        topic_map,
+        owner_id,
+        dry_run,
+        media,
+    )
+    .await
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -501,17 +667,25 @@ async fn run_bridge_loop_inner(
     dry_run: bool,
     media: bool,
 ) -> Result<()> {
-    let token = std::env::var("TELEGRAM_BOT_TOKEN")
-        .unwrap_or_default();
+    let token = std::env::var("TELEGRAM_BOT_TOKEN").unwrap_or_default();
     if token.trim().is_empty() && !dry_run {
         anyhow::bail!("thiếu TELEGRAM_BOT_TOKEN (hoặc chạy --dry-run để test không gửi)");
+    }
+    if owner_id <= 0 && !dry_run {
+        anyhow::bail!("thiếu TELEGRAM_OWNER_ID (> 0) — từ chối mở bridge công khai");
     }
     // Reverse map: zalo tid -> tg target.
     let mut rev: HashMap<String, String> = HashMap::new();
     for (tg, zt) in &topic_map {
         rev.insert(zt.clone(), tg.clone());
     }
-    let tg = TgClient { base: "https://api.telegram.org".into(), token, client: reqwest::Client::builder().timeout(std::time::Duration::from_secs(60)).build()? };
+    let tg = TgClient {
+        base: "https://api.telegram.org".into(),
+        token,
+        client: reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(60))
+            .build()?,
+    };
     let mut threads = crate::chat::load_threads_cache();
     crate::store::load_history_into_threads(&db_path, &mut threads, 50);
     let mut state = crate::chat::PollState::default();
@@ -528,8 +702,12 @@ async fn run_bridge_loop_inner(
             tg_offset = v.parse::<i64>().unwrap_or(0);
         }
     }
-    println!("[bridge] start: {} pairs, quota {}MB{}",
-        topic_map.len(), quota_bytes / 1024 / 1024, if dry_run { " [dry-run]" } else { "" });
+    println!(
+        "[bridge] start: {} pairs, quota {}MB{}",
+        topic_map.len(),
+        quota_bytes / 1024 / 1024,
+        if dry_run { " [dry-run]" } else { "" }
+    );
     let mut topic_map = topic_map;
     {
         let guesses: Vec<(String, String)> = topic_map
@@ -538,7 +716,11 @@ async fn run_bridge_loop_inner(
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
         for (chat, ztid) in guesses {
-            let tname = threads.iter().find(|t| t.id == ztid).map(|t| t.name.clone()).unwrap_or_else(|| ztid.clone());
+            let tname = threads
+                .iter()
+                .find(|t| t.id == ztid)
+                .map(|t| t.name.clone())
+                .unwrap_or_else(|| ztid.clone());
             if dry_run {
                 println!("[bridge dry] would ensure topic in {chat} for '{tname}'");
                 continue;
@@ -554,14 +736,20 @@ async fn run_bridge_loop_inner(
                     topic_map.remove(&chat);
                     topic_map.insert(format!("{chat}/{tid}"), ztid);
                 }
-                Err(e) => eprintln!("[bridge] create topic FAIL {chat}: {e}"),
+                Err(e) => eprintln!(
+                    "[bridge] create topic FAIL {chat}: {}",
+                    redact_token_text(&tg.token, &e.to_string())
+                ),
             }
         }
     }
     loop {
         let mut st = state.clone();
         let mut th = threads.clone();
-        if crate::chat::poll_new_messages(&session, &mut st, &mut th).await.is_ok() {
+        if crate::chat::poll_new_messages(&session, &mut st, &mut th)
+            .await
+            .is_ok()
+        {
             state = st;
             let before: HashSet<String> = threads
                 .iter()
@@ -571,24 +759,41 @@ async fn run_bridge_loop_inner(
             // Collect one batch, then flush once to preserve order (tgQueue).
             let mut batch: Vec<(String, String, Vec<TgJob>)> = Vec::new();
             for t in threads.clone() {
-                let Some(target) = rev.get(&t.id) else { continue };
+                let Some(target) = rev.get(&t.id) else {
+                    continue;
+                };
                 for m in t.messages.iter().filter(|m| {
-                    !before.contains(&m.id) && !m.id.starts_with("local_") && !m.id.starts_with("tgzalo-")
+                    !before.contains(&m.id)
+                        && !m.id.starts_with("local_")
+                        && !m.id.starts_with("tgzalo-")
                 }) {
                     seen.insert(m.id.clone());
                     if dry_run {
-                        println!("[bridge dry] Z->TG {} :: {}: {}", t.name, m.sender, m.text.chars().take(60).collect::<String>());
+                        println!(
+                            "[bridge dry] Z->TG {} :: {}: {}",
+                            t.name,
+                            m.sender,
+                            m.text.chars().take(60).collect::<String>()
+                        );
                         continue;
                     }
-                    if let Ok(mut store) = crate::store::MessageStore::open(&db_path) {
-                        match forward_zalo_to_tg(&mut store, &data_dir, quota_bytes, target, &t, m, media).await {
-                            Ok(jobs) => {
-                                if !jobs.is_empty() {
-                                    batch.push((t.id.clone(), m.id.clone(), jobs));
-                                }
+                    match forward_zalo_to_tg_in_db(
+                        &db_path,
+                        &data_dir,
+                        quota_bytes,
+                        target,
+                        &t,
+                        m,
+                        media,
+                    )
+                    .await
+                    {
+                        Ok(jobs) => {
+                            if !jobs.is_empty() {
+                                batch.push((t.id.clone(), m.id.clone(), jobs));
                             }
-                            Err(e) => eprintln!("[bridge] Z->TG build {} FAIL: {e}", m.id),
                         }
+                        Err(e) => eprintln!("[bridge] Z->TG build {} FAIL: {e}", m.id),
                     }
                 }
             }
@@ -602,10 +807,12 @@ async fn run_bridge_loop_inner(
                     if let Ok(mut store) = crate::store::MessageStore::open(&db_path) {
                         let mut k = 0usize;
                         for (tid, mid0, jobs) in &batch {
-                            let (chat, _topic) = split_tg_target(rev.get(tid).map(String::as_str).unwrap_or(""));
+                            let (chat, _topic) =
+                                split_tg_target(rev.get(tid).map(String::as_str).unwrap_or(""));
                             for _ in jobs {
                                 if k < mids.len() && mids[k] > 0 {
-                                    let _ = store.bridge_sent_put(&format!("{chat}:{}", mids[k]), mid0);
+                                    let _ =
+                                        store.bridge_sent_put(&format!("{chat}:{}", mids[k]), mid0);
                                     println!("[bridge] Z->TG {mid0} mid={}", mids[k]);
                                 }
                                 k += 1;
@@ -621,10 +828,7 @@ async fn run_bridge_loop_inner(
                 for u in updates {
                     tg_offset = tg_offset.max(u.update_id + 1);
                     let Some(msg) = u.message else { continue };
-                    // owner gate
-                    if owner_id != 0
-                        && msg.from.as_ref().map(|f| f.id).unwrap_or(0) != owner_id
-                    {
+                    if owner_id <= 0 || msg.from.as_ref().map(|f| f.id).unwrap_or(0) != owner_id {
                         continue;
                     }
                     // echo guard: our own forwarded messages start with sender line? We tag via caption; skip text starting with our marker is fragile — instead track sent ids in KV.
@@ -641,35 +845,85 @@ async fn run_bridge_loop_inner(
                         Some(tp) => format!("{}/{}", msg.chat.id, tp),
                         None => msg.chat.id.to_string(),
                     };
-                    let ztid = topic_map.get(&full).or_else(|| topic_map.get(&msg.chat.id.to_string()));
+                    let ztid = topic_map
+                        .get(&full)
+                        .or_else(|| topic_map.get(&msg.chat.id.to_string()));
                     let Some(ztid) = ztid else { continue };
-                    let body = if !msg.text.trim().is_empty() { msg.text.clone() } else if !msg.caption.trim().is_empty() { msg.caption.clone() } else { String::new() };
+                    let body = if !msg.text.trim().is_empty() {
+                        msg.text.clone()
+                    } else if !msg.caption.trim().is_empty() {
+                        msg.caption.clone()
+                    } else {
+                        String::new()
+                    };
                     // attachments: download tg file → buffer → Zalo send_attachment
                     let mut sent_ok = false;
                     if media && (msg.photo.is_some() || msg.document.is_some()) && !dry_run {
                         // need file_path: getFile
-                        let fid = msg.photo.as_ref().and_then(|p| p.last()).map(|p| p.file_id.clone())
+                        let fid = msg
+                            .photo
+                            .as_ref()
+                            .and_then(|p| p.last())
+                            .map(|p| p.file_id.clone())
                             .or_else(|| msg.document.as_ref().map(|d| d.file_id.clone()))
                             .unwrap_or_default();
-                        let fname = msg.document.as_ref().map(|d| if d.file_name.is_empty() { "file.bin".to_string() } else { d.file_name.clone() }).unwrap_or_else(|| "photo.jpg".to_string());
+                        let raw_fname = msg
+                            .document
+                            .as_ref()
+                            .map(|d| {
+                                if d.file_name.is_empty() {
+                                    "file.bin"
+                                } else {
+                                    d.file_name.as_str()
+                                }
+                            })
+                            .unwrap_or("photo.jpg");
+                        let fname = sanitize_bridge_filename(raw_fname, "file.bin");
                         if !fid.is_empty() {
-                            if let Ok(resp) = tg.client.get(tg.url("getFile")).query(&[("file_id", fid.as_str())]).send().await {
+                            if let Ok(resp) = tg
+                                .client
+                                .get(tg.url("getFile"))
+                                .query(&[("file_id", fid.as_str())])
+                                .send()
+                                .await
+                            {
                                 if let Ok(v) = resp.json::<serde_json::Value>().await {
-                                    if let Some(fp) = v.pointer("/result/file_path").and_then(|p| p.as_str()) {
-                                        let durl = format!("https://api.telegram.org/file/bot{}/{}", tg.token, fp);
+                                    if let Some(fp) =
+                                        v.pointer("/result/file_path").and_then(|p| p.as_str())
+                                    {
+                                        let durl = format!(
+                                            "https://api.telegram.org/file/bot{}/{}",
+                                            tg.token, fp
+                                        );
                                         if let Ok(by) = tg.client.get(&durl).send().await {
-                                            if let Ok(bytes) = by.bytes().await {
-                                                // quota check via temp store handle
-                                                if let Ok(mut store) = crate::store::MessageStore::open(&db_path) {
+                                            let max_cap =
+                                                (quota_bytes as usize).min(MAX_BRIDGE_MEDIA_BYTES);
+                                            if let Ok(bytes) = read_capped_bytes(by, max_cap).await
+                                            {
+                                                if let Ok(mut store) =
+                                                    crate::store::MessageStore::open(&db_path)
+                                                {
                                                     let dir = bridge_dir(&data_dir, ztid);
                                                     let _ = std::fs::create_dir_all(&dir);
-                                                    let dest = dir.join(format!("tg_{}_{fname}", msg.message_id));
+                                                    let dest = dir.join(format!(
+                                                        "tg_{}_{fname}",
+                                                        msg.message_id
+                                                    ));
                                                     // rough quota: file size
-                                                    match ensure_quota(&mut store, quota_bytes, bytes.len() as u64) {
+                                                    match ensure_quota(
+                                                        &mut store,
+                                                        quota_bytes,
+                                                        bytes.len() as u64,
+                                                    ) {
                                                         Ok(()) => {
-                                                            if std::fs::write(&dest, &bytes).is_ok() {
-                                                                let th = threads.iter().find(|t| &t.id == ztid);
-                                                                let is_group = th.map(|t| t.is_group).unwrap_or(false);
+                                                            if std::fs::write(&dest, &bytes).is_ok()
+                                                            {
+                                                                let th = threads
+                                                                    .iter()
+                                                                    .find(|t| &t.id == ztid);
+                                                                let is_group = th
+                                                                    .map(|t| t.is_group)
+                                                                    .unwrap_or(false);
                                                                 let cap = body.clone();
                                                                 match crate::chat::send_attachment(&session, ztid, is_group, &dest, &cap).await {
                                                                     Ok(_) => {
@@ -680,7 +934,9 @@ async fn run_bridge_loop_inner(
                                                                 }
                                                             }
                                                         }
-                                                        Err(e) => eprintln!("[bridge] quota refuse: {e}"),
+                                                        Err(e) => {
+                                                            eprintln!("[bridge] quota refuse: {e}")
+                                                        }
                                                     }
                                                 }
                                             }
@@ -704,20 +960,51 @@ async fn run_bridge_loop_inner(
                         }
                     }
                     if dry_run {
-                        println!("[bridge dry] TG->Z chat={} topic={:?} :: {}", msg.chat.id, msg.chat.message_thread_id, body.chars().take(80).collect::<String>());
+                        println!(
+                            "[bridge dry] TG->Z chat={} topic={:?} :: {}",
+                            msg.chat.id,
+                            msg.chat.message_thread_id,
+                            body.chars().take(80).collect::<String>()
+                        );
                     }
                     if let Ok(mut store) = crate::store::MessageStore::open(&db_path) {
                         let _ = store.thread_kv_set("__bridge", &format!("tgseen-{key}"), "1");
-                        let _ = store.thread_kv_set("__bridge", "tg_offset", &tg_offset.to_string());
+                        let _ =
+                            store.thread_kv_set("__bridge", "tg_offset", &tg_offset.to_string());
                     }
                 }
             }
-            Err(e) => eprintln!("[bridge] tg poll: {e}"),
+            Err(e) => eprintln!(
+                "[bridge] tg poll: {}",
+                redact_token_text(&tg.token, &e.to_string())
+            ),
         }
         if dry_run {
             eprintln!("[bridge dry] tick ok (tg poll attempted, no sends)");
         }
     }
+}
+
+async fn forward_zalo_to_tg_in_db(
+    db_path: &str,
+    data_dir: &std::path::Path,
+    quota_bytes: u64,
+    tg_target: &str,
+    thread: &crate::chat::Thread,
+    msg: &crate::chat::ChatMessage,
+    media: bool,
+) -> Result<Vec<TgJob>> {
+    let mut store = crate::store::MessageStore::open(db_path)?;
+    forward_zalo_to_tg(
+        &mut store,
+        data_dir,
+        quota_bytes,
+        tg_target,
+        thread,
+        msg,
+        media,
+    )
+    .await
 }
 
 /// Forward one Zalo message to Telegram. Downloads attachments into the
@@ -739,7 +1026,11 @@ pub async fn forward_zalo_to_tg(
     // Attachment? PR1 is text-only: describe it, skip download.
     let url = msg.link_url.clone().filter(|u| !u.is_empty());
     if url.is_none() || !media {
-        let mut text = if msg.text.trim().is_empty() { "(tin nhắn rỗng)".to_string() } else { msg.text.clone() };
+        let mut text = if msg.text.trim().is_empty() {
+            "(tin nhắn rỗng)".to_string()
+        } else {
+            msg.text.clone()
+        };
         if url.is_some() && !media {
             text.push_str("\n[đính kèm: xem trên Zalo — media ở PR2]");
         }
@@ -754,33 +1045,48 @@ pub async fn forward_zalo_to_tg(
             reply_to: None,
         }]);
     }
-    let url = url.unwrap();
-    // Download Zalo CDN → buffer (quota-checked).
+    let Some(url) = url else {
+        unreachable!();
+    };
+    let safe_url = crate::endpoints::validate_public_http_url(&url)?;
     let dir = bridge_dir(data_dir, &thread.id);
     std::fs::create_dir_all(&dir)?;
-    let fname = url
+    let raw_fname = url
         .split(['?', '#'])
         .next()
         .unwrap_or("file.bin")
-        .rsplit('/')
+        .rsplit(['/', '\\'])
         .next()
         .filter(|s| !s.is_empty())
-        .unwrap_or("file.bin")
-        .to_string();
-    let dest = dir.join(format!("{}_{fname}", msg.id.replace('/', "_")));
-    let client = reqwest::Client::builder().timeout(std::time::Duration::from_secs(120)).build()?;
-    let bytes = client.get(&url).send().await?.bytes().await?.to_vec();
+        .unwrap_or("file.bin");
+    let fname = sanitize_bridge_filename(raw_fname, "file.bin");
+    let safe_msg_id = sanitize_bridge_filename(&msg.id, "msg");
+    let dest = dir.join(format!("{safe_msg_id}_{fname}"));
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(120))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()?;
+    let resp = client.get(safe_url).send().await?;
+    let max_cap = (quota_bytes as usize).min(MAX_BRIDGE_MEDIA_BYTES);
+    let bytes = read_capped_bytes(resp, max_cap).await?;
     ensure_quota(store, quota_bytes, bytes.len() as u64)?;
     std::fs::write(&dest, &bytes)?;
-    let is_photo = matches!(
-        msg.kind,
-        crate::message_model::MessageKind::Photo
-    ) || dest
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(|e| matches!(e.to_ascii_lowercase().as_str(), "png" | "jpg" | "jpeg" | "gif" | "webp"))
-        .unwrap_or(false);
-    let label: String = if msg.text.trim().is_empty() { fname.clone() } else { msg.text.chars().take(120).collect() };
+    let is_photo = matches!(msg.kind, crate::message_model::MessageKind::Photo)
+        || dest
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| {
+                matches!(
+                    e.to_ascii_lowercase().as_str(),
+                    "png" | "jpg" | "jpeg" | "gif" | "webp"
+                )
+            })
+            .unwrap_or(false);
+    let label: String = if msg.text.trim().is_empty() {
+        fname.clone()
+    } else {
+        msg.text.chars().take(120).collect()
+    };
     let caption2 = format!("{caption}\n{label}");
     store.bridge_file_put(&BridgeFile {
         msg_id: format!("tgzalo-{}", msg.id),

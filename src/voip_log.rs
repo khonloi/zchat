@@ -36,9 +36,12 @@ static FILE_LOCK: Mutex<()> = Mutex::new(());
 
 fn log_path() -> Option<String> {
     match std::env::var("ZALO_VOIP_LOG") {
-        Ok(v) if v.eq_ignore_ascii_case("off") || v == "0" => None,
-        Ok(v) if !v.trim().is_empty() => Some(v),
-        _ => Some("voip.log".to_string()),
+        Ok(v) if v.eq_ignore_ascii_case("off") || v == "0" || v.trim().is_empty() => None,
+        Ok(v) if v == "1" || v.eq_ignore_ascii_case("on") || v.eq_ignore_ascii_case("true") => {
+            Some("voip.log".to_string())
+        }
+        Ok(v) => Some(v),
+        Err(_) => None,
     }
 }
 
@@ -81,7 +84,14 @@ pub fn line(tag: &str, body: impl AsRef<str>) {
             let _ = std::fs::rename(&path, format!("{path}.1"));
         }
     }
-    if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(&path) {
+    let mut opts = OpenOptions::new();
+    opts.create(true).append(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    if let Ok(mut f) = opts.open(&path) {
         let _ = f.write_all(text.as_bytes());
     }
 }
@@ -288,7 +298,14 @@ pub fn describe_rtcp(rtcp: &[u8]) -> (String, bool) {
                 if b + 24 > end {
                     break;
                 }
-                let u32at = |o: usize| u32::from_be_bytes([rtcp[b + o], rtcp[b + o + 1], rtcp[b + o + 2], rtcp[b + o + 3]]);
+                let u32at = |o: usize| {
+                    u32::from_be_bytes([
+                        rtcp[b + o],
+                        rtcp[b + o + 1],
+                        rtcp[b + o + 2],
+                        rtcp[b + o + 3],
+                    ])
+                };
                 let cum = u32at(4) & 0x00FF_FFFF;
                 d.push_str(&format!(
                     ",blk[ssrc={:#010x},fl={},lost={},hi={},jit={},lsr={:#x},dlsr={}]",
@@ -428,7 +445,7 @@ impl WireLog {
             .entry(format!("{dir}{}", h.pt))
             .or_default();
         *n += 1;
-        if *n <= DETAIL_FIRST || *n % DETAIL_EVERY == 0 {
+        if *n <= DETAIL_FIRST || (*n).is_multiple_of(DETAIL_EVERY) {
             line(
                 if dir == "<" { "RTP<" } else { "RTP>" },
                 format!(
@@ -448,7 +465,15 @@ impl WireLog {
     }
 
     /// Record an RTCP datagram (sent `">"` or received `"<"`). Returns true if it contains PLI/FIR.
-    pub fn rtcp(&mut self, dir: &str, via: Via, outer: u8, wire_len: usize, peer: &str, inner: &[u8]) -> bool {
+    pub fn rtcp(
+        &mut self,
+        dir: &str,
+        via: Via,
+        outer: u8,
+        wire_len: usize,
+        peer: &str,
+        inner: &[u8],
+    ) -> bool {
         let (desc, kf) = describe_rtcp(inner);
         if dir == "<" {
             self.max_wire_rx = self.max_wire_rx.max(wire_len);
@@ -474,7 +499,7 @@ impl WireLog {
     pub fn unknown(&mut self, via: Via, wire_len: usize, peer: &str, wire: &[u8]) {
         self.max_wire_rx = self.max_wire_rx.max(wire_len);
         self.unk_lines += 1;
-        if self.unk_lines <= 40 || self.unk_lines % 100 == 0 {
+        if self.unk_lines <= 40 || self.unk_lines.is_multiple_of(100) {
             line(
                 "UNK<",
                 format!(

@@ -27,7 +27,7 @@ pub(crate) fn compact_text(raw: &str, max_chars: usize) -> String {
 }
 
 /// Escape for embedding inside a double-quoted AppleScript string literal.
-#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+#[allow(dead_code)]
 pub(crate) fn escape_osascript(s: &str) -> String {
     s.replace('\\', "\\\\").replace('"', "\\\"")
 }
@@ -35,7 +35,7 @@ pub(crate) fn escape_osascript(s: &str) -> String {
 /// Legacy single-quote escaper, kept for unit-test compatibility.
 /// The Windows notifier no longer interpolates text into PowerShell code
 /// (see `dispatch`); it passes title/body via environment variables instead.
-#[cfg_attr(not(test), allow(dead_code))]
+#[allow(dead_code)]
 pub(crate) fn escape_powershell_single(s: &str) -> String {
     s.replace('\'', "''")
 }
@@ -50,20 +50,21 @@ fn dispatch(title: &str, body: &str, linux_icon: &str, mac_sound: Option<&str>) 
 
     #[cfg(target_os = "macos")]
     {
-        let script = match mac_sound {
-            Some(sound) => format!(
-                "display notification \"{}\" with title \"{}\" sound name \"{sound}\"",
-                escape_osascript(&body),
-                escape_osascript(&title),
+        let (script, args): (&str, Vec<&str>) = match mac_sound {
+            Some(sound) => (
+                "on run argv\ndisplay notification (item 1 of argv) with title (item 2 of argv) sound name (item 3 of argv)\nend run",
+                vec![&body, &title, sound],
             ),
-            None => format!(
-                "display notification \"{}\" with title \"{}\"",
-                escape_osascript(&body),
-                escape_osascript(&title),
+            None => (
+                "on run argv\ndisplay notification (item 1 of argv) with title (item 2 of argv)\nend run",
+                vec![&body, &title],
             ),
         };
         let _ = std::process::Command::new("osascript")
-            .args(["-e", &script])
+            .arg("-e")
+            .arg(script)
+            .arg("--")
+            .args(&args)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
@@ -88,8 +89,7 @@ fn dispatch(title: &str, body: &str, linux_icon: &str, mac_sound: Option<&str>) 
         // even doubled `''` escaping is fragile against smart-quote/encoding
         // edge cases (`’; Start-Process calc; ’x`). The script below contains
         // no interpolated text; it reads the literal values from the environment.
-        let ps_script =
-            "Add-Type -AssemblyName System.Windows.Forms; \
+        let ps_script = "Add-Type -AssemblyName System.Windows.Forms; \
              $n = New-Object System.Windows.Forms.NotifyIcon; \
              $n.Icon = [System.Drawing.SystemIcons]::Information; \
              $n.BalloonTipTitle = $env:CTDOZLITE_NOTIFY_TITLE; \

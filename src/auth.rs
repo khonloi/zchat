@@ -78,13 +78,25 @@ pub fn keychain_get() -> Result<String> {
 
 #[cfg(target_os = "macos")]
 pub fn keychain_set(key: &str) -> Result<()> {
-    let _ = std::process::Command::new("security")
-        .args(["delete-generic-password", "-s", SERVICE, "-a", ACCOUNT])
-        .output();
-    let st = std::process::Command::new("security")
-        .args(["add-generic-password", "-s", SERVICE, "-a", ACCOUNT, "-w", key])
-        .status()
+    use std::io::Write;
+    let esc = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
+    let line = format!(
+        "add-generic-password -U -s \"{}\" -a \"{}\" -w \"{}\"\n",
+        esc(SERVICE),
+        esc(ACCOUNT),
+        esc(key)
+    );
+    let mut child = std::process::Command::new("security")
+        .arg("-i")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
         .context("gọi security thất bại")?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin.write_all(line.as_bytes())?;
+    }
+    let st = child.wait()?;
     if !st.success() {
         anyhow::bail!("keychain: lưu thất bại");
     }
@@ -119,11 +131,14 @@ pub fn keychain_clear() -> Result<()> {
 }
 
 pub fn mask(key: &str) -> String {
-    if key.is_empty() {
+    let count = key.chars().count();
+    if count == 0 {
         "(trống)".to_string()
-    } else if key.len() <= 8 {
+    } else if count <= 8 {
         "••••".to_string()
     } else {
-        format!("{}…{}", &key[..4], &key[key.len() - 4..])
+        let head: String = key.chars().take(4).collect();
+        let tail: String = key.chars().skip(count - 4).collect();
+        format!("{head}…{tail}")
     }
 }

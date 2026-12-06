@@ -7,9 +7,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::time::Duration;
 
-use zalo_rust::single_instance::{
-    acquire, notify_running, show_window, take_show_request, Acquired, LOCK_FILE,
-};
+use zalo_rust::gui::show_window;
+use zalo_rust::single_instance::{acquire, notify_running, take_show_request, Acquired, LOCK_FILE};
 
 /// Fresh empty folder under the system temp dir, unique per test.
 fn temp_dir(tag: &str) -> PathBuf {

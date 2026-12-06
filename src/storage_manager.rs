@@ -150,8 +150,7 @@ pub fn relocate_storage_root(new_root: &Path) -> Result<(), String> {
     std::fs::create_dir_all(new_root)
         .map_err(|e| format!("Không thể tạo thư mục lưu trữ mới: {e}"))?;
     let probe = new_root.join(".zalo_storage_probe");
-    std::fs::write(&probe, b"ok")
-        .map_err(|e| format!("Thư mục mới không có quyền ghi: {e}"))?;
+    std::fs::write(&probe, b"ok").map_err(|e| format!("Thư mục mới không có quyền ghi: {e}"))?;
     let _ = std::fs::remove_file(&probe);
 
     let old_root = storage_root();
@@ -261,6 +260,24 @@ pub fn create_unique_file_atomic(
 ) -> Result<(std::fs::File, String, PathBuf), String> {
     std::fs::create_dir_all(target_dir)
         .map_err(|e| format!("Không thể tạo thư mục lưu file: {e}"))?;
+
+    let base = name.rsplit(['/', '\\']).next().unwrap_or("file").trim();
+    let safe_input: String = base
+        .chars()
+        .map(|c| {
+            if c.is_control() || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let clean_name = safe_input.trim().trim_matches('.');
+    let name = if clean_name.is_empty() || clean_name == "." || clean_name == ".." {
+        "file"
+    } else {
+        clean_name
+    };
 
     let (stem, ext) = match name.rfind('.') {
         Some(dot_idx) if dot_idx > 0 && dot_idx + 1 < name.len() => {
@@ -577,13 +594,10 @@ fn disk_space_for_path(path: &Path) -> Option<(u64, u64)> {
         let mut free_avail = 0u64;
         let mut total = 0u64;
         let mut total_free = 0u64;
+        // SAFETY: `wide` is a NUL-terminated UTF-16 buffer valid for the call and all three
+        // output pointers reference writable stack `u64` variables.
         let ok = unsafe {
-            GetDiskFreeSpaceExW(
-                wide.as_ptr(),
-                &mut free_avail,
-                &mut total,
-                &mut total_free,
-            )
+            GetDiskFreeSpaceExW(wide.as_ptr(), &mut free_avail, &mut total, &mut total_free)
         };
         if ok != 0 && total > 0 {
             return Some((total, free_avail));
@@ -595,7 +609,9 @@ fn disk_space_for_path(path: &Path) -> Option<(u64, u64)> {
         use std::ffi::CString;
         use std::os::unix::ffi::OsStrExt;
         let c_path = CString::new(target.as_os_str().as_bytes()).ok()?;
+        // SAFETY: Zero-initializing C POD `libc::statvfs` before `statvfs()` populates it.
         let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
+        // SAFETY: `c_path` is a valid NUL-terminated `CString` and `stat` is writable.
         if unsafe { libc::statvfs(c_path.as_ptr(), &mut stat) } == 0 {
             let frsize = if stat.f_frsize > 0 {
                 stat.f_frsize as u64

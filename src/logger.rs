@@ -3,7 +3,7 @@
 //! In Dev mode (`--dev`), logs raw decrypted payloads, endpoint metrics, and provides
 //! a diagnostic scanner. In Production mode, logs and dev panels are hidden and sanitized.
 
-use std::sync::{Arc, Mutex, LazyLock};
+use std::sync::{Arc, LazyLock, Mutex};
 
 #[derive(Debug, Clone)]
 pub struct LogEntry {
@@ -52,9 +52,8 @@ impl Default for LoggerState {
     }
 }
 
-pub static LOGGER: LazyLock<Arc<Mutex<LoggerState>>> = LazyLock::new(|| {
-    Arc::new(Mutex::new(LoggerState::default()))
-});
+pub static LOGGER: LazyLock<Arc<Mutex<LoggerState>>> =
+    LazyLock::new(|| Arc::new(Mutex::new(LoggerState::default())));
 
 /// Initialize logging configuration.
 pub fn init(dev_mode: bool) {
@@ -145,30 +144,45 @@ pub fn log_error(context: &str, err: &str) {
     }
 }
 
-/// Ghi log sync ra file `sync_debug.log` (luôn ghi, kể cả production) để
-/// chẩn đoán đồng bộ điện thoại. Xoay file khi > 1MB.
+static SYNC_LOG_LOCK: Mutex<()> = Mutex::new(());
+
+fn sync_log_enabled() -> bool {
+    is_dev_mode()
+        || std::env::var("CTDOZLITE_SYNC_LOG")
+            .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+}
+
+/// Write a redacted sync diagnostic line to `sync_debug.log` when enabled (`--dev` or `CTDOZLITE_SYNC_LOG=1`).
 pub fn log_sync(msg: &str) {
+    if !sync_log_enabled() {
+        return;
+    }
     use std::io::Write;
-    let candidates: [std::path::PathBuf; 2] = [
-        std::path::PathBuf::from("sync_debug.log"),
-        std::env::temp_dir().join("ctdozlite_sync_debug.log"),
-    ];
-    for path in &candidates {
-        if path.metadata().map(|m| m.len()).unwrap_or(0) > 1_000_000 {
-            let _ = std::fs::remove_file(path);
-        }
-        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
-            let now = crate::login::unix_now();
-            let _ = writeln!(
-                f,
-                "[{:02}:{:02}:{:02}] {}",
-                (now / 3600) % 24,
-                (now / 60) % 60,
-                now % 60,
-                msg.chars().take(500).collect::<String>()
-            );
-            return;
-        }
+    let _guard = SYNC_LOG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let path = std::path::Path::new("sync_debug.log");
+    if path.metadata().map(|m| m.len()).unwrap_or(0) > 1_000_000 {
+        let _ = std::fs::rename(path, "sync_debug.log.1");
+    }
+    let mut opts = std::fs::OpenOptions::new();
+    opts.create(true).append(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    if let Ok(mut f) = opts.open(path) {
+        let now = crate::login::unix_now();
+        let redacted = msg
+            .replace("zpw_sek", "zpw_sek_redacted")
+            .replace("zpw_enk", "zpw_enk_redacted");
+        let _ = writeln!(
+            f,
+            "[{:02}:{:02}:{:02}] {}",
+            (now / 3600) % 24,
+            (now / 60) % 60,
+            now % 60,
+            redacted.chars().take(500).collect::<String>()
+        );
     }
 }
 
@@ -236,7 +250,8 @@ pub fn scan_logs() -> Vec<ScanFinding> {
                     level: FindingLevel::Warning,
                     title: "Thiếu cookie phiên (600 zpw_sek not found)".into(),
                     detail: format!("Endpoint {} yêu cầu cookie phiên xác thực.", e.url),
-                    suggestion: "Đảm bảo quét QR hoặc đăng nhập mật khẩu đã hoàn tất trước khi gọi.".into(),
+                    suggestion:
+                        "Đảm bảo quét QR hoặc đăng nhập mật khẩu đã hoàn tất trước khi gọi.".into(),
                 });
             }
         }
@@ -246,7 +261,10 @@ pub fn scan_logs() -> Vec<ScanFinding> {
         findings.push(ScanFinding {
             level: FindingLevel::Info,
             title: "Trạng thái giao thức hoạt động tốt".into(),
-            detail: format!("Đã quét {} requests, toàn bộ phản hồi mã thành công (200 OK / error_code 0).", entries.len()),
+            detail: format!(
+                "Đã quét {} requests, toàn bộ phản hồi mã thành công (200 OK / error_code 0).",
+                entries.len()
+            ),
             suggestion: "Không phát hiện lỗi mã hoá hay rò rỉ giao thức.".into(),
         });
     }

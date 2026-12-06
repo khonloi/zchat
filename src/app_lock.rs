@@ -12,7 +12,7 @@ pub const APP_LOCK_FILE: &str = "app_lock.json";
 /// Current schema version for [`AppLockConfig`].
 pub const CURRENT_VERSION: u32 = 1;
 /// Default PBKDF2-HMAC-SHA256 iteration count for newly created passcodes.
-pub const DEFAULT_ITERATIONS: u32 = 100_000;
+pub const DEFAULT_ITERATIONS: u32 = 600_000;
 /// Minimum accepted PBKDF2-HMAC-SHA256 iteration count when loading persisted config.
 pub const MIN_ITERATIONS: u32 = 10_000;
 /// CSPRNG salt length in bytes.
@@ -190,14 +190,8 @@ pub fn pbkdf2_hmac_sha256(password: &[u8], salt: &[u8], iterations: u32) -> [u8;
 
 /// Compare two byte slices in constant time without short-circuiting on content.
 pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut diff = 0u8;
-    for (&x, &y) in a.iter().zip(b.iter()) {
-        diff |= x ^ y;
-    }
-    diff == 0
+    use subtle::ConstantTimeEq;
+    a.ct_eq(b).into()
 }
 
 /// Validate a passcode candidate for the given [`PasscodeMode`].
@@ -271,8 +265,12 @@ impl AppLockConfig {
                 STANDARD.decode(&self.hash_b64),
             ) {
                 if !salt.is_empty() && expected.len() == 32 {
-                    let derived = pbkdf2_hmac_sha256(candidate.as_bytes(), &salt, self.iterations);
-                    if constant_time_eq(&derived, &expected) {
+                    let derived = zeroize::Zeroizing::new(pbkdf2_hmac_sha256(
+                        candidate.as_bytes(),
+                        &salt,
+                        self.iterations,
+                    ));
+                    if constant_time_eq(&*derived, &expected) {
                         self.failed_attempts = 0;
                         self.lockout_until_unix = 0;
                         return VerifyOutcome::Unlocked;

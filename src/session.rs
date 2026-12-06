@@ -18,7 +18,6 @@ pub const ZPW_VER: &str = "697";
 pub const ZPW_TYPE: &str = "30";
 pub const CONFIG_DOMAIN: &str = "zaloapp.com";
 
-
 // ---------------------------------------------------------------------------
 // Client-Side Privacy Blocker (block outbound typing / delivered / seen)
 /// ---------------------------------------------------------------------------
@@ -140,31 +139,32 @@ pub struct Domains {
 }
 
 fn default_lp_chat() -> String {
-    "https://p4-msg-chat.zaloapp.com".into()
+    crate::endpoints::LP_CHAT_DEFAULT.into()
 }
 
 fn default_lp_control() -> String {
-    "https://p4-ctl-chat.zaloapp.com".into()
+    crate::endpoints::LP_CTL_DEFAULT.into()
 }
 
 fn default_cloud_msg() -> String {
-    "https://tt-group-cm.api.zaloapp.com".into()
+    crate::endpoints::GROUP_CM_API.into()
 }
 
 fn default_voice_call() -> String {
-    "https://voicecall-wpa.chat.zalo.me".into()
+    crate::endpoints::VOICE_CALL_DEFAULT.into()
 }
 
 fn default_sticker() -> String {
     crate::endpoints::service("sticker")
-        .unwrap_or("https://tt-sticker-wpa.chat.zalo.me")
+        .unwrap_or(crate::endpoints::STICKER_DEFAULT)
         .into()
 }
 
 /// [O] `re-notes/02_chat_data.md`: `zpw_ws` = `wss://ws{1..8}-msg.chat.zalo.me`.
 fn default_ws() -> Vec<String> {
-    (1..=8)
-        .map(|n| format!("wss://ws{n}-msg.chat.zalo.me"))
+    crate::endpoints::DEFAULT_WS_HOSTS
+        .iter()
+        .map(|h| (*h).to_string())
         .collect()
 }
 
@@ -180,11 +180,11 @@ impl Default for Domains {
             conversation: crate::endpoints::CONVERS_CTL.into(),
             lp_chat: default_lp_chat(),
             lp_control: default_lp_control(),
-            friend: "https://tt-friend-wpa.chat.zalo.me".into(),
-            convers_api: "https://tt-convers-wpa.chat.zalo.me".into(),
-            profile: "https://tt-profile-wpa.chat.zalo.me".into(),
-            group: "https://tt-group-wpa.zaloapp.com".into(),
-            file: "https://tt-files-wpa.zaloapp.com".into(),
+            friend: crate::endpoints::FRIEND_WPA_CHAT.into(),
+            convers_api: crate::endpoints::CONVERS_WPA_CHAT.into(),
+            profile: crate::endpoints::PROFILE_WPA_CHAT.into(),
+            group: crate::endpoints::GROUP_WPA_ZALOAPP.into(),
+            file: crate::endpoints::FILE_WPA_ZALOAPP.into(),
             cloud_msg: default_cloud_msg(),
             voice_call: default_voice_call(),
             sticker: default_sticker(),
@@ -360,8 +360,8 @@ impl Domains {
             push_unique_host(&mut list, saved);
         }
         if canonical == "group_cloud_message" {
-            push_unique_host(&mut list, "https://tt-group-cm.chat.zalo.me");
-            push_unique_host(&mut list, "https://tt-group-cm.api.zaloapp.com");
+            push_unique_host(&mut list, crate::endpoints::GROUP_CM_CHAT);
+            push_unique_host(&mut list, crate::endpoints::GROUP_CM_API);
         }
         if canonical == "friend" {
             push_unique_host(&mut list, &self.profile);
@@ -498,7 +498,7 @@ pub fn display_phone(raw: &str) -> String {
     }
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 pub struct LoginInfo {
     pub uin: String,
     /// `zpw_enk` — base64 AES-256 key for legacy param encryption.
@@ -515,7 +515,19 @@ pub struct LoginInfo {
     pub phone: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+impl std::fmt::Debug for LoginInfo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LoginInfo")
+            .field("uin", &self.uin)
+            .field("zpw_enk", &"[REDACTED]")
+            .field("zpw_sek", &"[REDACTED]")
+            .field("display_name", &self.display_name)
+            .field("phone", &"[REDACTED]")
+            .finish()
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
 pub struct SavedSession {
     pub imei: String,
     pub computer_name: String,
@@ -533,6 +545,27 @@ pub struct SavedSession {
     /// Optional HTTP/HTTPS/SOCKS5 proxy URL configured for this account/profile (#64).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proxy_url: Option<String>,
+}
+
+impl std::fmt::Debug for SavedSession {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SavedSession")
+            .field("imei", &"[REDACTED]")
+            .field("computer_name", &self.computer_name)
+            .field(
+                "secret_key_b64",
+                &self.secret_key_b64.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field(
+                "session_key",
+                &self.session_key.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("zpw_sek", &self.zpw_sek.as_ref().map(|_| "[REDACTED]"))
+            .field("login", &self.login)
+            .field("expired_at", &self.expired_at)
+            .field("proxy_url", &self.proxy_url.as_ref().map(|_| "[REDACTED]"))
+            .finish()
+    }
 }
 
 #[derive(Clone)]
@@ -609,8 +642,14 @@ pub fn redact_proxy_url(raw: &str) -> String {
 
 fn build_http_client(jar: &Arc<Jar>, proxy_url: Option<&str>) -> Result<Client> {
     let mut default_headers = HeaderMap::new();
-    default_headers.insert(REFERER, HeaderValue::from_static("https://chat.zalo.me/"));
-    default_headers.insert(ORIGIN, HeaderValue::from_static("https://chat.zalo.me"));
+    default_headers.insert(
+        REFERER,
+        HeaderValue::from_static(crate::endpoints::CHAT_REFERER),
+    );
+    default_headers.insert(
+        ORIGIN,
+        HeaderValue::from_static(crate::endpoints::CHAT_ORIGIN),
+    );
     let mut builder = Client::builder()
         .cookie_provider(Arc::clone(jar))
         .default_headers(default_headers)
@@ -786,17 +825,7 @@ impl Session {
             return Some(sek.to_string());
         }
         use reqwest::cookie::CookieStore;
-        let probe_urls = [
-            "https://qr-id.zaloapp.com",
-            "https://wpa.zaloapp.com",
-            "https://chat.zalo.me",
-            "https://wpa.chat.zalo.me",
-            "https://tt-profile-wpa.chat.zalo.me",
-            "https://tt-profile-wpa.zaloapp.com",
-            "https://tt-friend-wpa.chat.zalo.me",
-            "https://tt-friend-wpa.zaloapp.com",
-        ];
-        for raw_url in probe_urls {
+        for raw_url in crate::endpoints::SEK_PROBE_HOSTS {
             let Ok(url) = reqwest::Url::parse(raw_url) else {
                 continue;
             };
@@ -825,46 +854,15 @@ impl Session {
         if v.is_empty() || v == "EXPIRED" {
             return;
         }
-        let domain_seeds = [
-            ("https://wpa.zaloapp.com", "zaloapp.com"),
-            ("https://qr-id.zaloapp.com", "zaloapp.com"),
-            ("https://chat.zalo.me", "chat.zalo.me"),
-            ("https://chat.zalo.me", "zalo.me"),
-        ];
-        for (base_url, domain) in domain_seeds {
+        for &(base_url, domain) in crate::endpoints::SEK_COOKIE_DOMAIN_SEEDS {
             if let Ok(url) = reqwest::Url::parse(base_url) {
-                self.jar.add_cookie_str(
-                    &format!("zpw_sek={v}; Domain={domain}; Path=/"),
-                    &url,
-                );
-                self.jar.add_cookie_str(
-                    &format!("zpw_sek={v}; Domain=.{domain}; Path=/"),
-                    &url,
-                );
+                self.jar
+                    .add_cookie_str(&format!("zpw_sek={v}; Domain={domain}; Path=/"), &url);
+                self.jar
+                    .add_cookie_str(&format!("zpw_sek={v}; Domain=.{domain}; Path=/"), &url);
             }
         }
         let hosts = [
-            "https://chat.zalo.me",
-            "https://wpa.zaloapp.com",
-            "https://qr-id.zaloapp.com",
-            "https://wpa.chat.zalo.me",
-            "https://tt-profile-wpa.chat.zalo.me",
-            "https://tt-profile-wpa.zaloapp.com",
-            "https://tt-friend-wpa.chat.zalo.me",
-            "https://tt-friend-wpa.zaloapp.com",
-            "https://tt-convers-wpa.chat.zalo.me",
-            "https://tt-conversation-wpa.zaloapp.com",
-            "https://tt-group-wpa.chat.zalo.me",
-            "https://tt-group-wpa.api.zaloapp.com",
-            "https://tt-chat1-wpa.chat.zalo.me",
-            "https://tt-chat2-wpa.chat.zalo.me",
-            "https://tt-chat3-wpa.chat.zalo.me",
-            "https://tt-chat3-wpa.api.zaloapp.com",
-            "https://tt-files-wpa.chat.zalo.me",
-            "https://tt-files-wpa.zaloapp.com",
-            "https://tt-sticker-wpa.chat.zalo.me",
-            "https://tt-sticker-wpa.zaloapp.com",
-            "https://sticker-wpa.chat.zalo.me",
             &self.domains.auth,
             &self.domains.chat,
             &self.domains.conversation,
@@ -879,6 +877,12 @@ impl Session {
             &self.domains.voice_call,
             &self.domains.sticker,
         ];
+        for &host in crate::endpoints::SEK_SEED_HOSTS {
+            if let Ok(url) = reqwest::Url::parse(host) {
+                let cookie = format!("zpw_sek={v}; Path=/");
+                self.jar.add_cookie_str(&cookie, &url);
+            }
+        }
         for host in hosts {
             if let Ok(url) = reqwest::Url::parse(host) {
                 let cookie = format!("zpw_sek={v}; Path=/");
@@ -1033,6 +1037,21 @@ impl Session {
 
     /// Clear all session credentials, tokens, keys, and cookies.
     pub fn logout(&mut self) {
+        use zeroize::Zeroize;
+        if let Some(ref mut li) = self.login {
+            li.zpw_enk.zeroize();
+            li.zpw_sek.zeroize();
+            li.phone.zeroize();
+        }
+        if let Some(ref mut k) = self.zpw_sek {
+            k.zeroize();
+        }
+        if let Some(ref mut k) = self.secret_key {
+            k.zeroize();
+        }
+        if let Some(ref mut k) = self.session_key {
+            k.zeroize();
+        }
         self.login = None;
         self.zpw_sek = None;
         self.secret_key = None;
@@ -1102,11 +1121,12 @@ impl Session {
         };
         // Session cũ lưu "DESKTOP" cứng (macOS không có COMPUTERNAME) — thay bằng
         // hostname thật để phone hiển thị/match đúng tên máy khi sync.
-        self.computer_name = if saved.computer_name.trim().is_empty() || saved.computer_name == "DESKTOP" {
-            Self::real_computer_name()
-        } else {
-            saved.computer_name
-        };
+        self.computer_name =
+            if saved.computer_name.trim().is_empty() || saved.computer_name == "DESKTOP" {
+                Self::real_computer_name()
+            } else {
+                saved.computer_name
+            };
         self.domains = saved.domains;
         // Older sessions stored the long-polling hosts in `chat` / `conversation`
         // when `zpw_chts_new` / `zpw_ctrs_new` overwrote the REST domains. Rescind
@@ -1244,7 +1264,7 @@ impl Session {
                 .iter()
                 .filter_map(|x| x.as_str())
                 .map(|s| s.trim_end_matches('/').to_string())
-                .filter(|s| s.starts_with("wss://") || s.starts_with("ws://"))
+                .filter(|s| crate::endpoints::is_trusted_zalo_wss_url(s))
                 .collect();
             if !list.is_empty() {
                 self.domains.ws = list;
@@ -1387,20 +1407,23 @@ impl Session {
                 format!("multipart/form-data; boundary={boundary}"),
             );
         if let Some(sek) = self.effective_zpw_sek() {
-            self.seed_zpw_sek_cookies(&sek);
-            rb = rb
-                .header("Cookie", format!("zpw_sek={sek}; _zlang=vi"))
-                .header("zpw_sek", &sek)
-                .header("Origin", "https://chat.zalo.me")
-                .header("Referer", "https://chat.zalo.me/");
+            if crate::endpoints::is_trusted_zalo_https_url(url) {
+                self.seed_zpw_sek_cookies(&sek);
+                rb = rb
+                    .header("Cookie", format!("zpw_sek={sek}; _zlang=vi"))
+                    .header("zpw_sek", &sek)
+                    .header("Origin", crate::endpoints::CHAT_ORIGIN)
+                    .header("Referer", crate::endpoints::CHAT_REFERER);
+            }
         }
         let resp = rb.body(body).send().await?;
         let latency_ms = start.elapsed().as_millis();
         let status = resp.status();
         let text = resp.text().await?;
+        let safe_url = redact_url(url);
         crate::logger::log_request(
             "POST(multipart)",
-            url,
+            &safe_url,
             Some(status.as_u16()),
             latency_ms,
             &format!("[{field_name}: {safe_name} ({} bytes)]", file_bytes.len()),
@@ -1412,7 +1435,7 @@ impl Session {
             },
         );
         if !status.is_success() {
-            anyhow::bail!("HTTP {status} from {url}: {}", truncate(&text, 300));
+            anyhow::bail!("HTTP {status} from {safe_url}: {}", truncate(&text, 300));
         }
         if text.trim().is_empty() {
             return Ok(serde_json::json!({ "error_code": 0, "data": null }));
@@ -1456,50 +1479,90 @@ impl Session {
             }
         }
         let method = m.as_str().to_string();
-        let mut rb = self.http.request(m, url);
-        if let Some(sek) = self.effective_zpw_sek() {
-            self.seed_zpw_sek_cookies(&sek);
-            let is_zalo_host = reqwest::Url::parse(url)
-                .map(|u| {
-                    u.host_str()
-                        .map(|h| {
-                            h == "zalo.me"
-                                || h.ends_with(".zalo.me")
-                                || h == "zaloapp.com"
-                                || h.ends_with(".zaloapp.com")
-                        })
-                        .unwrap_or(false)
-                })
-                .unwrap_or_else(|_| url.contains("zalo.me") || url.contains("zaloapp.com"));
-            if is_zalo_host {
-                rb = rb.header("Cookie", format!("zpw_sek={sek}; _zlang=vi"));
-                rb = rb.header("zpw_sek", &sek);
-                rb = rb.header("Origin", "https://chat.zalo.me");
-                rb = rb.header("Referer", "https://chat.zalo.me/");
+        let is_long_poll = url.contains("lp_chat")
+            || url.contains("lp_ctrl")
+            || url.contains("/api/message/poll")
+            || url.contains("/api/ctrl/poll");
+        let can_retry_transport = m == Method::GET && !is_long_poll;
+        let max_attempts: usize = if is_long_poll { 1 } else { 4 };
+        let mut backoff_ms = 250u64;
+        let mut attempt = 0usize;
+        let (resp, latency_ms) = loop {
+            attempt += 1;
+            let mut rb = self.http.request(m.clone(), url);
+            if let Some(sek) = self.effective_zpw_sek() {
+                if crate::endpoints::is_trusted_zalo_https_url(url) {
+                    self.seed_zpw_sek_cookies(&sek);
+                    rb = rb.header("Cookie", format!("zpw_sek={sek}; _zlang=vi"));
+                    rb = rb.header("zpw_sek", &sek);
+                    rb = rb.header("Origin", crate::endpoints::CHAT_ORIGIN);
+                    rb = rb.header("Referer", crate::endpoints::CHAT_REFERER);
+                }
             }
-        }
-        if let Some(b) = &body {
-            rb = rb
-                .header("Content-Type", "application/x-www-form-urlencoded")
-                .body(b.clone());
-        }
-        let resp_result = rb.send().await;
-        let latency_ms = start.elapsed().as_millis();
+            if let Some(b) = &body {
+                rb = rb
+                    .header("Content-Type", "application/x-www-form-urlencoded")
+                    .body(b.clone());
+            }
+            let send_res = rb.send().await;
+            let elapsed = start.elapsed().as_millis();
+            match send_res {
+                Ok(r) if r.status().as_u16() == 429 && attempt < max_attempts => {
+                    let retry_secs = r
+                        .headers()
+                        .get("retry-after")
+                        .and_then(|v| v.to_str().ok())
+                        .and_then(|s| s.trim().parse::<u64>().ok())
+                        .unwrap_or(0)
+                        .min(8);
+                    let delay_ms = if retry_secs > 0 {
+                        retry_secs * 1000
+                    } else {
+                        backoff_ms
+                    };
+                    let mut rnd = [0u8; 1];
+                    let _ = getrandom::fill(&mut rnd);
+                    let jitter = u64::from(rnd[0]) % 120;
+                    tokio::time::sleep(std::time::Duration::from_millis(delay_ms + jitter)).await;
+                    backoff_ms = (backoff_ms * 2).min(8000);
+                    continue;
+                }
+                Ok(r) => break (r, elapsed),
+                Err(e) => {
+                    if can_retry_transport && attempt < max_attempts {
+                        let mut rnd = [0u8; 1];
+                        let _ = getrandom::fill(&mut rnd);
+                        let jitter = u64::from(rnd[0]) % 120;
+                        tokio::time::sleep(std::time::Duration::from_millis(backoff_ms + jitter))
+                            .await;
+                        backoff_ms = (backoff_ms * 2).min(8000);
+                        continue;
+                    }
+                    let safe_url = redact_url(url);
+                    let log_body = if url.contains("loginByPassw") {
+                        "<redacted-login-body>"
+                    } else {
+                        body.as_deref().unwrap_or("")
+                    };
+                    crate::logger::log_request(
+                        &method,
+                        &safe_url,
+                        None,
+                        elapsed,
+                        log_body,
+                        None,
+                        Some(&e.to_string()),
+                    );
+                    return Err(e.into());
+                }
+            }
+        };
 
-        let resp = match resp_result {
-            Ok(r) => r,
-            Err(e) => {
-                crate::logger::log_request(
-                    &method,
-                    url,
-                    None,
-                    latency_ms,
-                    body.as_deref().unwrap_or(""),
-                    None,
-                    Some(&e.to_string()),
-                );
-                return Err(e.into());
-            }
+        let safe_url = redact_url(url);
+        let log_body = if url.contains("loginByPassw") {
+            "<redacted-login-body>"
+        } else {
+            body.as_deref().unwrap_or("")
         };
 
         let status = resp.status();
@@ -1520,16 +1583,16 @@ impl Session {
 
         crate::logger::log_request(
             &method,
-            url,
+            &safe_url,
             Some(status.as_u16()),
             latency_ms,
-            body.as_deref().unwrap_or(""),
+            log_body,
             Some(&text),
             err_str.as_deref(),
         );
 
         if is_err {
-            bail!("HTTP {status} from {url}: {}", truncate(&text, 300));
+            bail!("HTTP {status} from {safe_url}: {}", truncate(&text, 300));
         }
         if text.trim().is_empty() {
             // Long-polling endpoints (`p4-msg-chat.zaloapp.com`) return HTTP 200 with an empty body `""`
@@ -1549,14 +1612,14 @@ impl Session {
                 .unwrap_or("");
             crate::logger::log_request(
                 &method,
-                url,
+                &safe_url,
                 Some(status.as_u16()),
                 latency_ms,
-                body.as_deref().unwrap_or(""),
+                log_body,
                 Some(&text),
                 Some(&format!("server error {code}: {msg}")),
             );
-            return Err(SessionError::new(code, msg).at(url).into());
+            return Err(SessionError::new(code, msg).at(&safe_url).into());
         }
         Ok(v)
     }
@@ -1637,10 +1700,13 @@ pub fn redact_url(url: &str) -> String {
     format!("{base}?{}", cleaned.join("&"))
 }
 
-/// Redact a sensitive secret string, showing at most the first 8 characters followed by `…<redacted>`.
+/// Redact a sensitive secret string completely.
 pub fn redact_secret(s: &str) -> String {
-    let prefix: String = s.chars().take(8).collect();
-    format!("{prefix}…<redacted>")
+    if s.is_empty() {
+        "<empty>".to_string()
+    } else {
+        "[REDACTED]".to_string()
+    }
 }
 
 pub fn urlencode(s: &str) -> String {

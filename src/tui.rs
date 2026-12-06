@@ -214,7 +214,9 @@ pub fn is_unresolved_global_id_ghost(id: &str, name: &str, msg_count: usize) -> 
         .or_else(|| id.trim().strip_prefix("group/"))
         .unwrap_or(id.trim());
     let looks_like_global_id = bare.len() == 32
-        && bare.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+        && bare
+            .bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
         && bare.bytes().any(|b| b.is_ascii_uppercase());
     if !looks_like_global_id {
         return false;
@@ -234,7 +236,12 @@ pub fn rect_contains(rect: Rect, col: u16, row: u16) -> bool {
 }
 
 /// Map a mouse row inside the 2-line-per-item sidebar list to a filtered thread index.
-pub fn sidebar_row_to_index(list_rect: Rect, offset: usize, row: u16, total: usize) -> Option<usize> {
+pub fn sidebar_row_to_index(
+    list_rect: Rect,
+    offset: usize,
+    row: u16,
+    total: usize,
+) -> Option<usize> {
     if row < list_rect.y || row >= list_rect.y.saturating_add(list_rect.height) {
         return None;
     }
@@ -340,7 +347,7 @@ enum BgEvent {
     },
     AttachmentSent {
         thread_id: String,
-        msg: ChatMessage,
+        msg: Box<ChatMessage>,
     },
     StickerSent {
         thread_id: String,
@@ -360,7 +367,7 @@ enum BgEvent {
         thread_id: String,
         text: String,
     },
-    UpdateAvailable(crate::gui::UpdateCheckResult),
+    UpdateAvailable(crate::updater::UpdateCheckResult),
     SyncStatus(String),
     SyncFinished {
         added: usize,
@@ -426,6 +433,8 @@ pub const SPLASH_LOGO: [&str; 5] = [
     "        native zalo client - rust, no electron",
 ];
 
+type CachedModelList = (std::time::Instant, Vec<(String, String, String)>);
+
 pub struct TuiApp<'a> {
     pub session: &'a mut Session,
     pub threads: Vec<Thread>,
@@ -475,7 +484,7 @@ pub struct TuiApp<'a> {
     boot_done: bool,
     llm_label: Option<String>,
     llm_override: Option<(String, String)>,
-    cached_models: Option<(std::time::Instant, Vec<(String, String, String)>)>,
+    cached_models: Option<CachedModelList>,
     sidebar: SidebarMode,
     bg_rx: Receiver<BgEvent>,
     bg_tx: Sender<BgEvent>,
@@ -743,7 +752,6 @@ impl<'a> TuiApp<'a> {
         };
     }
 
-
     /// Recompute in-chat hits for the current thread (case-insensitive substring
     /// over sender + text). Keeps cursor on the same message when possible.
     fn recompute_find_hits(&mut self) {
@@ -893,7 +901,11 @@ impl<'a> TuiApp<'a> {
         let pins = self.pinned_ids.clone();
         let rank = |t: &Thread| {
             let pin = pins.iter().position(|p| p == &t.id);
-            (pin.is_none(), pin.unwrap_or(0), std::cmp::Reverse(Self::thread_rank(t)))
+            (
+                pin.is_none(),
+                pin.unwrap_or(0),
+                std::cmp::Reverse(Self::thread_rank(t)),
+            )
         };
         self.threads.sort_by_key(|a| rank(a));
         // Refresh pin list too (GUI may have changed it): keep order, drop stale ids.
@@ -1220,7 +1232,7 @@ impl<'a> TuiApp<'a> {
                 Ok((_resp, msg)) => {
                     let _ = tx.send(BgEvent::AttachmentSent {
                         thread_id: to_id,
-                        msg,
+                        msg: Box::new(msg),
                     });
                 }
                 Err(e) => {
@@ -1244,7 +1256,6 @@ impl<'a> TuiApp<'a> {
         }
     }
 
-
     /// Slash-command catalog: (name, args hint, description). Single source for
     /// `/help` text and the autocomplete popup.
     pub const SLASH_COMMANDS: [(&'static str, &'static str, &'static str); 17] = [
@@ -1262,7 +1273,11 @@ impl<'a> TuiApp<'a> {
         ("script", "[tên]", "liệt kê / chạy script per-thread"),
         ("sum", "[câu hỏi]", "tóm tắt / hỏi đáp AI"),
         ("help", "", "hiện trợ giúp này"),
-        ("privacy", "[on|off]", "cho phép LLM đọc ảnh/file của thread"),
+        (
+            "privacy",
+            "[on|off]",
+            "cho phép LLM đọc ảnh/file của thread",
+        ),
         ("model", "[số|tên|provider...]", "xem / chọn model LLM"),
         ("provider", "[tên]", "xem / chọn nhà cung cấp LLM"),
     ];
@@ -1322,9 +1337,15 @@ impl<'a> TuiApp<'a> {
         // c. script names after `/script ` (fuzzy contains)
         if let Some(rest) = after.strip_prefix("script").map(|s| s.trim_start()) {
             if let Some(t) = self.threads.get(self.selected_thread) {
-                if let Ok(db) = crate::store::MessageStore::open(&crate::store::db_path_for_account(
-                    self.session.login.as_ref().map(|l| l.uin.as_str()).unwrap_or(""),
-                )) {
+                if let Ok(db) =
+                    crate::store::MessageStore::open(&crate::store::db_path_for_account(
+                        self.session
+                            .login
+                            .as_ref()
+                            .map(|l| l.uin.as_str())
+                            .unwrap_or(""),
+                    ))
+                {
                     for s in db.list_thread_scripts(&t.id) {
                         if !s.enabled {
                             continue;
@@ -1426,7 +1447,11 @@ impl<'a> TuiApp<'a> {
             "privacy" => {
                 let sub = arg.trim().to_lowercase();
                 let db = crate::store::db_path_for_account(
-                    self.session.login.as_ref().map(|l| l.uin.as_str()).unwrap_or(""),
+                    self.session
+                        .login
+                        .as_ref()
+                        .map(|l| l.uin.as_str())
+                        .unwrap_or(""),
                 );
                 match crate::store::MessageStore::open(&db) {
                     Ok(mut st) => {
@@ -1466,10 +1491,16 @@ impl<'a> TuiApp<'a> {
                         self.model_label().to_string()
                     )];
                     for (i, (disp, url, _)) in models.iter().enumerate() {
-                        lines.push(format!("{:>3}. {disp}\n      {url}", i + 1, disp = disp, url = url));
+                        lines.push(format!(
+                            "{:>3}. {disp}\n      {url}",
+                            i + 1,
+                            disp = disp,
+                            url = url
+                        ));
                     }
                     if models.is_empty() {
-                        lines.push("(không thấy provider nào — kiểm tra opencode.json)".to_string());
+                        lines
+                            .push("(không thấy provider nào — kiểm tra opencode.json)".to_string());
                     }
                     self.push_console_local(&tid, &lines.join("\n"));
                 } else {
@@ -1493,15 +1524,30 @@ impl<'a> TuiApp<'a> {
                             if let Ok(txt) = std::fs::read_to_string("app_settings.json") {
                                 if let Ok(mut v) = serde_json::from_str::<serde_json::Value>(&txt) {
                                     if let Some(o) = v.as_object_mut() {
-                                        o.insert("llm_base_url".into(), serde_json::Value::String(url.clone()));
-                                        o.insert("llm_model".into(), serde_json::Value::String(id.clone()));
-                                        let _ = std::fs::write("app_settings.json", serde_json::to_string_pretty(&v).unwrap_or_default());
+                                        o.insert(
+                                            "llm_base_url".into(),
+                                            serde_json::Value::String(url.clone()),
+                                        );
+                                        o.insert(
+                                            "llm_model".into(),
+                                            serde_json::Value::String(id.clone()),
+                                        );
+                                        let _ = std::fs::write(
+                                            "app_settings.json",
+                                            serde_json::to_string_pretty(&v).unwrap_or_default(),
+                                        );
                                     }
                                 }
                             }
-                            self.push_console_local(&tid, &format!("Đã chọn model: {disp}\nEndpoint: {url}"));
+                            self.push_console_local(
+                                &tid,
+                                &format!("Đã chọn model: {disp}\nEndpoint: {url}"),
+                            );
                         }
-                        None => self.push_console_local(&tid, &format!("Không thấy model '{q}' — gõ `/model` xem danh sách")),
+                        None => self.push_console_local(
+                            &tid,
+                            &format!("Không thấy model '{q}' — gõ `/model` xem danh sách"),
+                        ),
                     }
                 }
             }
@@ -1518,26 +1564,40 @@ impl<'a> TuiApp<'a> {
                 provs.sort();
                 let q = arg.trim();
                 if q.is_empty() {
-                    let mut lines = vec!["Nhà cung cấp khả dụng — gõ `/provider <tên>` để chọn:".to_string()];
+                    let mut lines =
+                        vec!["Nhà cung cấp khả dụng — gõ `/provider <tên>` để chọn:".to_string()];
                     for p in &provs {
                         lines.push(format!("- {p}"));
                     }
                     self.push_console_local(&tid, &lines.join("\n"));
                 } else {
                     let ql = q.to_lowercase();
-                    match provs.iter().find(|p| p.to_lowercase().contains(&ql)).cloned() {
+                    match provs
+                        .iter()
+                        .find(|p| p.to_lowercase().contains(&ql))
+                        .cloned()
+                    {
                         Some(p) => {
                             // pick first model of that provider as default
                             let models = self.cached_models();
-                            if let Some((disp, url, id)) = models.iter().find(|(d, _, _)| d.starts_with(&format!("{p}/"))).cloned() {
+                            if let Some((disp, url, id)) = models
+                                .iter()
+                                .find(|(d, _, _)| d.starts_with(&format!("{p}/")))
+                                .cloned()
+                            {
                                 self.llm_override = Some((url.clone(), id.clone()));
                                 self.llm_label = Some(format!("manual:{disp}"));
                                 self.push_console_local(&tid, &format!("Đã chọn provider: {p} → model mặc định {disp}\nEndpoint: {url}\nGõ `/model <tên>` để đổi model trong provider"));
                             } else {
-                                self.push_console_local(&tid, &format!("Provider {p} chưa có model nào"));
+                                self.push_console_local(
+                                    &tid,
+                                    &format!("Provider {p} chưa có model nào"),
+                                );
                             }
                         }
-                        None => self.push_console_local(&tid, &format!("Không thấy provider '{q}'")),
+                        None => {
+                            self.push_console_local(&tid, &format!("Không thấy provider '{q}'"))
+                        }
                     }
                 }
             }
@@ -1546,7 +1606,11 @@ impl<'a> TuiApp<'a> {
                 if arg_n.is_empty() {
                     // view
                     let db = crate::store::db_path_for_account(
-                        self.session.login.as_ref().map(|l| l.uin.as_str()).unwrap_or(""),
+                        self.session
+                            .login
+                            .as_ref()
+                            .map(|l| l.uin.as_str())
+                            .unwrap_or(""),
                     );
                     let note = crate::store::MessageStore::open(&db)
                         .map(|st| st.get_group_note(&tid))
@@ -1577,7 +1641,10 @@ impl<'a> TuiApp<'a> {
                             Ok(()) => format!("Đã lưu ghi chú [{tname}]"),
                             Err(e) => format!("Lỗi lưu ghi chú: {e}"),
                         };
-                        let _ = tx.send(BgEvent::ConsoleLine { thread_id: tid, text: line });
+                        let _ = tx.send(BgEvent::ConsoleLine {
+                            thread_id: tid,
+                            text: line,
+                        });
                     });
                     self.busy = true;
                     self.status = "Đang lưu ghi chú...".into();
@@ -1625,14 +1692,21 @@ impl<'a> TuiApp<'a> {
                         Ok(s) => s,
                         Err(e) => format!("Lỗi watch: {e}"),
                     };
-                    let _ = tx.send(BgEvent::ConsoleLine { thread_id: tid, text });
+                    let _ = tx.send(BgEvent::ConsoleLine {
+                        thread_id: tid,
+                        text,
+                    });
                 });
                 self.busy = true;
-                    self.status = "Đang xử lý watch...".into();
+                self.status = "Đang xử lý watch...".into();
             }
             "stats" => {
                 let db = crate::store::db_path_for_account(
-                    self.session.login.as_ref().map(|l| l.uin.as_str()).unwrap_or(""),
+                    self.session
+                        .login
+                        .as_ref()
+                        .map(|l| l.uin.as_str())
+                        .unwrap_or(""),
                 );
                 let store = crate::store::MessageStore::open(&db).ok();
                 let thread = self.threads.iter().find(|t| t.id == tid).cloned();
@@ -1668,13 +1742,19 @@ impl<'a> TuiApp<'a> {
                 if list_only {
                     // list scripts
                     let db = crate::store::db_path_for_account(
-                        self.session.login.as_ref().map(|l| l.uin.as_str()).unwrap_or(""),
+                        self.session
+                            .login
+                            .as_ref()
+                            .map(|l| l.uin.as_str())
+                            .unwrap_or(""),
                     );
                     let names = crate::store::MessageStore::open(&db)
                         .map(|st| {
                             st.list_thread_scripts(&tid)
                                 .iter()
-                                .map(|s| format!("{}{}", s.name, if s.enabled { "" } else { " (tắt)" }))
+                                .map(|s| {
+                                    format!("{}{}", s.name, if s.enabled { "" } else { " (tắt)" })
+                                })
                                 .collect::<Vec<_>>()
                         })
                         .unwrap_or_default();
@@ -1723,7 +1803,10 @@ impl<'a> TuiApp<'a> {
                             Ok(s) => s,
                             Err(e) => format!("Lỗi script: {e}"),
                         };
-                        let _ = tx.send(BgEvent::ConsoleLine { thread_id: tid, text });
+                        let _ = tx.send(BgEvent::ConsoleLine {
+                            thread_id: tid,
+                            text,
+                        });
                     });
                     self.busy = true;
                     self.status = format!("Đang chạy script '{arg_s}'...");
@@ -1744,35 +1827,58 @@ impl<'a> TuiApp<'a> {
                     let db = crate::store::db_path_for_account(&uin);
                     let text = async {
                         let st = crate::store::MessageStore::open(&db)?;
-                        let gctx =
-                            crate::group_llm::build_group_context(&st, &threads, &tid);
+                        let gctx = crate::group_llm::build_group_context(&st, &threads, &tid);
                         if crate::thread_script::privacy_allowed(&st, &tid) {
                             if let Ok(mut st2) = crate::store::MessageStore::open(&db) {
-                                let _ = st2.push_script_log(&tid, "privacy", "info", "TUI /sum WITH attachments (consent on)");
+                                let _ = st2.push_script_log(
+                                    &tid,
+                                    "privacy",
+                                    "info",
+                                    "TUI /sum WITH attachments (consent on)",
+                                );
                             }
                         }
                         // Unified provider: env/CTDOZ_* > opencode.json > ollama local.
                         let p = if let Some((url, id)) = ov.clone() {
-                            let (key, _) = crate::auth::resolve_key(&std::fs::read_to_string("app_settings.json").ok().and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok()).and_then(|v| v.get("llm_api_key").and_then(|k| k.as_str()).map(str::to_string)).unwrap_or_default());
+                            let (key, _) = crate::auth::resolve_key(
+                                &std::fs::read_to_string("app_settings.json")
+                                    .ok()
+                                    .and_then(|s| {
+                                        serde_json::from_str::<serde_json::Value>(&s).ok()
+                                    })
+                                    .and_then(|v| {
+                                        v.get("llm_api_key")
+                                            .and_then(|k| k.as_str())
+                                            .map(str::to_string)
+                                    })
+                                    .unwrap_or_default(),
+                            );
                             crate::llm::UnifiedProvider::from_parts(&url, &key, &id, "manual")
                         } else {
                             crate::llm::UnifiedProvider::from_settings("", "", "")
                         };
-                        let (sys, user) = p.sys_and_user(&gctx, if arg_q.is_empty() { None } else { Some(arg_q.as_str()) });
+                        let (sys, user) = p.sys_and_user(
+                            &gctx,
+                            if arg_q.is_empty() {
+                                None
+                            } else {
+                                Some(arg_q.as_str())
+                            },
+                        );
                         crate::llm::chat_completions(&p.ep, &sys, &user).await
                     }
                     .await
                     .unwrap_or_else(|e| format!("{e}"));
-                    let _ = tx.send(BgEvent::ConsoleLine { thread_id: tid, text });
+                    let _ = tx.send(BgEvent::ConsoleLine {
+                        thread_id: tid,
+                        text,
+                    });
                 });
                 self.busy = true;
-                    self.status = "Đang tóm tắt...".into();
+                self.status = "Đang tóm tắt...".into();
             }
             _ => {
-                self.push_console_local(
-                    &tid,
-                    &format!("Lệnh lạ: /{cmd} — gõ /help"),
-                );
+                self.push_console_local(&tid, &format!("Lệnh lạ: /{cmd} — gõ /help"));
             }
         }
         true
@@ -1839,10 +1945,7 @@ impl<'a> TuiApp<'a> {
 
     /// First Esc closes popup (keeps text); second Esc leaves input.
     fn hide_slash_popup(&mut self) -> bool {
-        if self.input_text.trim_start().starts_with('/') && !self.slash_candidates().is_empty() {
-            return true;
-        }
-        false
+        self.input_text.trim_start().starts_with('/') && !self.slash_candidates().is_empty()
     }
 
     fn send_current(&mut self) {
@@ -2115,7 +2218,9 @@ impl<'a> TuiApp<'a> {
                     });
                 }
                 Err(e) => {
-                    let _ = tx.send(BgEvent::ActionFailed(format!("Lỗi đồng bộ điện thoại: {e}")));
+                    let _ = tx.send(BgEvent::ActionFailed(format!(
+                        "Lỗi đồng bộ điện thoại: {e}"
+                    )));
                 }
             }
         });
@@ -2326,7 +2431,9 @@ impl<'a> TuiApp<'a> {
                         }
                     }
                     KeyCode::Enter => {
-                        if let Some(cmd) = items.get(self.palette_sel.min(items.len().saturating_sub(1))) {
+                        if let Some(cmd) =
+                            items.get(self.palette_sel.min(items.len().saturating_sub(1)))
+                        {
                             let id = cmd.id;
                             self.run_palette_command(id);
                         }
@@ -2335,7 +2442,9 @@ impl<'a> TuiApp<'a> {
                         self.palette_query.pop();
                         self.palette_sel = 0;
                     }
-                    KeyCode::Char(c) if !c.is_control() && !mods.contains(KeyModifiers::CONTROL) => {
+                    KeyCode::Char(c)
+                        if !c.is_control() && !mods.contains(KeyModifiers::CONTROL) =>
+                    {
                         self.palette_query.push(c);
                         self.palette_sel = 0;
                     }
@@ -2369,13 +2478,11 @@ impl<'a> TuiApp<'a> {
                 }
                 KeyCode::Char('n') => self.jump_find(1),
                 KeyCode::Char('N') => self.jump_find(-1),
-                KeyCode::Char(c) => {
-                    if !c.is_control() && !mods.contains(KeyModifiers::CONTROL) {
-                        self.find_query.push(c);
-                        self.recompute_find_hits();
-                        if !self.find_hits.is_empty() {
-                            self.jump_find(0);
-                        }
+                KeyCode::Char(c) if !c.is_control() && !mods.contains(KeyModifiers::CONTROL) => {
+                    self.find_query.push(c);
+                    self.recompute_find_hits();
+                    if !self.find_hits.is_empty() {
+                        self.jump_find(0);
                     }
                 }
                 _ => {}
@@ -2566,11 +2673,9 @@ impl<'a> TuiApp<'a> {
                     self.input_text.pop();
                     self.slash_sel = 0;
                 }
-                KeyCode::Char(c) => {
-                    if !c.is_control() && !mods.contains(KeyModifiers::CONTROL) {
-                        self.input_text.push(c);
-                        self.slash_sel = 0;
-                    }
+                KeyCode::Char(c) if !c.is_control() && !mods.contains(KeyModifiers::CONTROL) => {
+                    self.input_text.push(c);
+                    self.slash_sel = 0;
                 }
                 _ => {}
             },
@@ -2688,7 +2793,10 @@ impl<'a> TuiApp<'a> {
             let list = crate::llm::list_models();
             self.cached_models = Some((std::time::Instant::now(), list));
         }
-        self.cached_models.as_ref().map(|(_, l)| l.clone()).unwrap_or_default()
+        self.cached_models
+            .as_ref()
+            .map(|(_, l)| l.clone())
+            .unwrap_or_default()
     }
 
     /// Provider honoring the session `/model` override (else global resolve).
@@ -2699,7 +2807,11 @@ impl<'a> TuiApp<'a> {
             let settings_key = std::fs::read_to_string("app_settings.json")
                 .ok()
                 .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
-                .and_then(|v| v.get("llm_api_key").and_then(|k| k.as_str()).map(str::to_string))
+                .and_then(|v| {
+                    v.get("llm_api_key")
+                        .and_then(|k| k.as_str())
+                        .map(str::to_string)
+                })
                 .unwrap_or_default();
             let (key, _) = if !key.trim().is_empty() {
                 (key, crate::auth::KeySource::Env)
@@ -2829,9 +2941,7 @@ impl<'a> TuiApp<'a> {
                         let _ = st.hydrate_threads(&mut self.threads, 200);
                     }
                     self.rebuild_filter();
-                    self.status = format!(
-                        "Đồng bộ xong (+{added} tin · {threads} hội thoại)"
-                    );
+                    self.status = format!("Đồng bộ xong (+{added} tin · {threads} hội thoại)");
                 }
                 BgEvent::WsFrameReceived => {
                     // Refresh preview/messages when a real-time chat frame arrives over WS.
@@ -2870,6 +2980,7 @@ impl<'a> TuiApp<'a> {
                     self.status = "Đã gửi tin nhắn".into();
                 }
                 BgEvent::AttachmentSent { thread_id, msg } => {
+                    let msg = *msg;
                     let mut appended = false;
                     if let Some(t) = self.threads.iter_mut().find(|t| t.id == thread_id) {
                         if !t.messages.iter().any(|m| m.id == msg.id) {
@@ -3014,7 +3125,7 @@ async fn run_loop(
     {
         let tx_upd = app.bg_tx.clone();
         tokio::spawn(async move {
-            if let Ok(info) = crate::gui::check_github_release_cli().await {
+            if let Ok(info) = crate::updater::check_github_release_cli().await {
                 if info.has_update {
                     let _ = tx_upd.send(BgEvent::UpdateAvailable(info));
                 }
@@ -3160,7 +3271,12 @@ fn render_splash(f: &mut Frame, area: Rect, app: &TuiApp) {
     rows.push(Line::raw(""));
     rows.push(Line::from(vec![
         Span::raw("  "),
-        Span::styled(shown, Style::default().fg(theme::MUTED).add_modifier(Modifier::ITALIC)),
+        Span::styled(
+            shown,
+            Style::default()
+                .fg(theme::MUTED)
+                .add_modifier(Modifier::ITALIC),
+        ),
         Span::styled(caret, Style::default().fg(theme::ACCENT)),
     ]));
     let h = (rows.len() + 2) as u16;
@@ -3214,10 +3330,7 @@ fn tui_safe_text(s: &str) -> String {
 fn ui_draw(f: &mut Frame, app: &mut TuiApp<'_>) {
     let size = f.area();
     // Fill entire canvas with OpenCode base background to eliminate ConPTY ghost glyphs.
-    f.render_widget(
-        Block::default().style(Style::default().bg(theme::BG)),
-        size,
-    );
+    f.render_widget(Block::default().style(Style::default().bg(theme::BG)), size);
     // Animated boot overlay (~1.4s, any key skips).
     if !app.boot_done {
         if app.boot_at.elapsed() < std::time::Duration::from_millis(1400) {
@@ -3274,7 +3387,10 @@ fn ui_draw(f: &mut Frame, app: &mut TuiApp<'_>) {
             }),
         ),
         Span::styled(" | ", Style::default().fg(theme::BORDER)),
-        Span::styled(tui_safe_text(&app.status), Style::default().fg(theme::MUTED)),
+        Span::styled(
+            tui_safe_text(&app.status),
+            Style::default().fg(theme::MUTED),
+        ),
     ];
     if app.poll_inflight || app.busy {
         header_spans.push(Span::styled(
@@ -3385,7 +3501,10 @@ fn ui_draw(f: &mut Frame, app: &mut TuiApp<'_>) {
             }
             if !t.time.is_empty() {
                 line1.push(Span::raw(" "));
-                line1.push(Span::styled(t.time.clone(), Style::default().fg(theme::MUTED)));
+                line1.push(Span::styled(
+                    t.time.clone(),
+                    Style::default().fg(theme::MUTED),
+                ));
             }
             if let Some(n) = app.unread.get(&t.id).copied().filter(|n| *n > 0) {
                 line1.push(Span::raw(" "));
@@ -3560,7 +3679,10 @@ fn ui_draw(f: &mut Frame, app: &mut TuiApp<'_>) {
                 .add_modifier(Modifier::BOLD),
         ),
         Span::styled(format!("[{kind}]"), Style::default().fg(theme::MUTED)),
-        Span::styled(format!("  |  {msg_count} tin  |  "), Style::default().fg(theme::MUTED)),
+        Span::styled(
+            format!("  |  {msg_count} tin  |  "),
+            Style::default().fg(theme::MUTED),
+        ),
         if app.follow_tail {
             Span::styled("trực tiếp", Style::default().fg(theme::OK))
         } else {
@@ -3587,8 +3709,7 @@ fn ui_draw(f: &mut Frame, app: &mut TuiApp<'_>) {
     let highlight = app.focus == Focus::Messages;
     let (lines, ranges) = match app.threads.get(app.selected_thread) {
         Some(t) => {
-            let hl: std::collections::HashSet<usize> =
-                app.find_hits.iter().copied().collect();
+            let hl: std::collections::HashSet<usize> = app.find_hits.iter().copied().collect();
             build_chat_lines(t, inner_w, app.selected_msg, highlight, &hl)
         }
         None => (
@@ -3612,7 +3733,7 @@ fn ui_draw(f: &mut Frame, app: &mut TuiApp<'_>) {
     app.chat_view_h = inner_h;
 
     let _pct = if lines.len() <= inner_h {
-        format!("100%")
+        "100%".to_string()
     } else {
         format!(
             "{}%",
@@ -3737,18 +3858,28 @@ fn ui_draw(f: &mut Frame, app: &mut TuiApp<'_>) {
             Span::styled(" Tìm: ", Style::default().fg(theme::ACCENT)),
             Span::styled(
                 format!("{}_", app.search),
-                Style::default().fg(theme::TEXT).add_modifier(Modifier::BOLD),
+                Style::default()
+                    .fg(theme::TEXT)
+                    .add_modifier(Modifier::BOLD),
             ),
-            Span::styled("  (Enter xong · Esc xoá)", Style::default().fg(theme::MUTED)),
+            Span::styled(
+                "  (Enter xong · Esc xoá)",
+                Style::default().fg(theme::MUTED),
+            ),
         ])
     } else if app.find_mode {
         Line::from(vec![
             Span::styled(" Tìm trong chat: ", Style::default().fg(theme::ACCENT)),
             Span::styled(
                 format!("{}_", app.find_query),
-                Style::default().fg(theme::TEXT).add_modifier(Modifier::BOLD),
+                Style::default()
+                    .fg(theme::TEXT)
+                    .add_modifier(Modifier::BOLD),
             ),
-            Span::styled("  (n/N nhảy · Esc thoát)", Style::default().fg(theme::MUTED)),
+            Span::styled(
+                "  (n/N nhảy · Esc thoát)",
+                Style::default().fg(theme::MUTED),
+            ),
         ])
     } else {
         let ws_live = crate::socket::is_connected();
@@ -3831,22 +3962,54 @@ fn attachment_lines(m: &crate::chat::ChatMessage) -> Vec<(String, Option<String>
     } else {
         m.text.trim().chars().take(60).collect()
     };
-    let has_url = m.link_url.as_deref().map(|u| !u.is_empty()).unwrap_or(false);
+    let has_url = m
+        .link_url
+        .as_deref()
+        .map(|u| !u.is_empty())
+        .unwrap_or(false);
     let url = m.link_url.clone().filter(|u| !u.is_empty());
-    let is_img = m.text.trim().starts_with("[Hình ảnh")
-        || m.link_src.as_deref() == Some("Hình ảnh Zalo");
+    let is_img =
+        m.text.trim().starts_with("[Hình ảnh") || m.link_src.as_deref() == Some("Hình ảnh Zalo");
     if m.sticker_id.unwrap_or(0) > 0 {
         v.push((format!("[Sticker #{}]", m.sticker_id.unwrap_or(0)), None));
     } else if is_img {
-        let label = if fname.is_empty() { "Ảnh".into() } else { format!("Ảnh - {}", tui_safe_text(&fname)) };
+        let label = if fname.is_empty() {
+            "Ảnh".into()
+        } else {
+            format!("Ảnh - {}", tui_safe_text(&fname))
+        };
         v.push((format!("[Ảnh] {label}  [o mở]"), url));
     } else if m.text.trim().starts_with("[Video") || m.text.trim().starts_with("[video") {
-        v.push((format!("[Video]{}  [o mở]", if fname.is_empty() { String::new() } else { format!(" - {}", tui_safe_text(&fname)) }), url));
+        v.push((
+            format!(
+                "[Video]{}  [o mở]",
+                if fname.is_empty() {
+                    String::new()
+                } else {
+                    format!(" - {}", tui_safe_text(&fname))
+                }
+            ),
+            url,
+        ));
     } else if m.text.trim().starts_with("[File") || m.text.trim().starts_with("[Tài liệu") {
-        v.push((format!("[Tệp]{}  [o mở]", if fname.is_empty() { String::new() } else { format!(" - {}", tui_safe_text(&fname)) }), url));
+        v.push((
+            format!(
+                "[Tệp]{}  [o mở]",
+                if fname.is_empty() {
+                    String::new()
+                } else {
+                    format!(" - {}", tui_safe_text(&fname))
+                }
+            ),
+            url,
+        ));
     } else if has_url && !m.link_url.as_deref().unwrap_or("").contains("zdn.vn") {
         // generic link attachment (non-image CDN): show title + url line
-        let label = if fname.is_empty() { "Liên kết".into() } else { tui_safe_text(&fname) };
+        let label = if fname.is_empty() {
+            "Liên kết".into()
+        } else {
+            tui_safe_text(&fname)
+        };
         v.push((format!("[Link] {label}"), url));
     }
     let _ = has_url;
@@ -3999,7 +4162,11 @@ fn build_chat_lines(
         for (is_link, seg) in split_links(&body) {
             let style = if is_link { link_style } else { base_style };
             // OSC8 makes Ctrl+click work in modern terminals; plain text stays readable.
-            let show = if is_link { osc8(&seg, &seg) } else { seg.clone() };
+            let show = if is_link {
+                osc8(&seg, &seg)
+            } else {
+                seg.clone()
+            };
             for chunk in wrap_text(&show, avail) {
                 if first {
                     let mut spans = prefix.clone();
@@ -4039,9 +4206,7 @@ fn build_chat_lines(
                     for s in line.spans.iter() {
                         spans.push(Span::styled(
                             s.content.clone(),
-                            s.style
-                                .fg(Color::White)
-                                .add_modifier(Modifier::BOLD),
+                            s.style.fg(Color::White).add_modifier(Modifier::BOLD),
                         ));
                     }
                     *line = Line::from(spans);
@@ -4154,7 +4319,9 @@ fn unix_now_ms() -> i64 {
 
 fn open_external_url(url: &str) {
     let trimmed = url.trim();
-    if !(trimmed.starts_with("https://") || trimmed.starts_with("http://")) {
+    if !(trimmed.starts_with("https://") || trimmed.starts_with("http://"))
+        || trimmed.chars().any(|c| c.is_control() || c.is_whitespace())
+    {
         return;
     }
     #[cfg(target_os = "windows")]
@@ -4173,6 +4340,8 @@ fn open_external_url(url: &str) {
         let op: Vec<u16> = "open\0".encode_utf16().collect();
         let mut file: Vec<u16> = trimmed.encode_utf16().collect();
         file.push(0);
+        // SAFETY: `op` and `file` are NUL-terminated UTF-16 buffers valid across the Win32 call;
+        // `trimmed` has been validated as HTTP/HTTPS without control/whitespace chars.
         unsafe {
             let _ = ShellExecuteW(
                 std::ptr::null_mut(),
@@ -4214,79 +4383,74 @@ fn render_help(f: &mut Frame, area: Rect, scroll: usize) {
     );
     f.render_widget(Clear, modal_area);
 
-    let mut content: Vec<Line<'static>> = Vec::new();
-    content.push(Line::from(Span::styled(
-        "=== PHÍM TẮT ZALO TUI ===",
-        Style::default()
-            .fg(Color::Cyan)
-            .add_modifier(Modifier::BOLD),
-    )));
-    content.push(Line::raw(""));
-    content.push(help_line(
-        "Tab / BackTab",
-        "Chuyển vùng: Danh sách -> Tin nhắn -> Soạn tin",
-    ));
-    content.push(help_line("F1 / ?", "Mở trợ giúp này"));
-    content.push(help_line("q / Ctrl+C", "Thoát (q chỉ khi không gõ tin)"));
-    content.push(Line::raw(""));
-    content.push(Line::from(Span::styled(
-        "-- Danh sách hội thoại --",
-        Style::default()
-            .fg(Color::Green)
-            .add_modifier(Modifier::BOLD),
-    )));
-    content.push(help_line(
-        "Up/Down j/k",
-        "Chọn hội thoại (cuộn chuột cũng được)",
-    ));
-    content.push(help_line("PgUp/PgDn", "Nhảy 10 hội thoại"));
-    content.push(help_line("Home / End", "Hội thoại đầu / cuối"));
-    content.push(help_line("/", "Tìm theo tên, ID, nội dung, tin nhắn"));
-    content.push(help_line("f", "Lọc: Tất cả -> Cá nhân -> Nhóm"));
-    content.push(help_line("u", "Xoá tất cả thông báo chưa đọc"));
-    content.push(help_line("r", "Làm mới danh sách từ server (nên)"));
-    content.push(help_line("h", "Tải lịch sử nhóm (50 tin)"));
-    content.push(help_line("x", "Đăng xuất (có xác nhận)"));
-    content.push(help_line("w", "Xoá lịch sử tin nhắn cục bộ (có xác nhận)"));
-    content.push(Line::raw(""));
-    content.push(Line::from(Span::styled(
-        "-- Tin nhắn --",
-        Style::default()
-            .fg(Color::Green)
-            .add_modifier(Modifier::BOLD),
-    )));
-    content.push(help_line("Up/Down j/k", "Chọn tin nhắn"));
-    content.push(help_line("PgUp/PgDn", "Cuộn nhanh"));
-    content.push(help_line("Home / End", "Đầu / cuối hội thoại"));
-    content.push(help_line(
-        "1 .. 6",
-        "Thả cảm xúc nhanh (Thích, Yêu, Haha, Wow, Buồn, Phẫn nộ)",
-    ));
-    content.push(help_line("y", "Trả lời tin đang chọn"));
-    content.push(help_line("d", "Xoá tin nhắn (chỉ phía bạn)"));
-    content.push(help_line("o", "Mở liên kết của tin nhắn"));
-    content.push(Line::raw(""));
-    content.push(Line::from(Span::styled(
-        "-- Soạn tin / đính kèm --",
-        Style::default()
-            .fg(Color::Green)
-            .add_modifier(Modifier::BOLD),
-    )));
-    content.push(help_line("Enter", "Gửi tin nhắn"));
-    content.push(help_line("Ctrl+U", "Xoá toàn bộ ô soạn"));
-    content.push(help_line("Ctrl+X", "Huỷ trả lời"));
-    content.push(help_line("Esc", "Lùi về vùng trước"));
-    content.push(help_line(
-        "F2",
-        "Kho nhãn dán: Enter chọn bộ, Enter lần 2 để gửi",
-    ));
-    content.push(help_line("F3", "Gửi tệp đính kèm bằng đường dẫn"));
-    content.push(help_line("l", "Dev log inspector (chỉ chế độ --dev)"));
-    content.push(Line::raw(""));
-    content.push(Line::from(Span::styled(
-        "Esc hoặc F1 để đóng trợ giúp.",
-        Style::default().fg(Color::DarkGray),
-    )));
+    let content: Vec<Line<'static>> = vec![
+        Line::from(Span::styled(
+            "=== PHÍM TẮT ZALO TUI ===",
+            Style::default()
+                .fg(Color::Cyan)
+                .add_modifier(Modifier::BOLD),
+        )),
+        Line::raw(""),
+        help_line(
+            "Tab / BackTab",
+            "Chuyển vùng: Danh sách -> Tin nhắn -> Soạn tin",
+        ),
+        help_line("F1 / ?", "Mở trợ giúp này"),
+        help_line("q / Ctrl+C", "Thoát (q chỉ khi không gõ tin)"),
+        Line::raw(""),
+        Line::from(Span::styled(
+            "-- Danh sách hội thoại --",
+            Style::default()
+                .fg(Color::Green)
+                .add_modifier(Modifier::BOLD),
+        )),
+        help_line("Up/Down j/k", "Chọn hội thoại (cuộn chuột cũng được)"),
+        help_line("PgUp/PgDn", "Nhảy 10 hội thoại"),
+        help_line("Home / End", "Hội thoại đầu / cuối"),
+        help_line("/", "Tìm theo tên, ID, nội dung, tin nhắn"),
+        help_line("f", "Lọc: Tất cả -> Cá nhân -> Nhóm"),
+        help_line("u", "Xoá tất cả thông báo chưa đọc"),
+        help_line("r", "Làm mới danh sách từ server (nên)"),
+        help_line("h", "Tải lịch sử nhóm (50 tin)"),
+        help_line("x", "Đăng xuất (có xác nhận)"),
+        help_line("w", "Xoá lịch sử tin nhắn cục bộ (có xác nhận)"),
+        Line::raw(""),
+        Line::from(Span::styled(
+            "-- Tin nhắn --",
+            Style::default()
+                .fg(Color::Green)
+                .add_modifier(Modifier::BOLD),
+        )),
+        help_line("Up/Down j/k", "Chọn tin nhắn"),
+        help_line("PgUp/PgDn", "Cuộn nhanh"),
+        help_line("Home / End", "Đầu / cuối hội thoại"),
+        help_line(
+            "1 .. 6",
+            "Thả cảm xúc nhanh (Thích, Yêu, Haha, Wow, Buồn, Phẫn nộ)",
+        ),
+        help_line("y", "Trả lời tin đang chọn"),
+        help_line("d", "Xoá tin nhắn (chỉ phía bạn)"),
+        help_line("o", "Mở liên kết của tin nhắn"),
+        Line::raw(""),
+        Line::from(Span::styled(
+            "-- Soạn tin / đính kèm --",
+            Style::default()
+                .fg(Color::Green)
+                .add_modifier(Modifier::BOLD),
+        )),
+        help_line("Enter", "Gửi tin nhắn"),
+        help_line("Ctrl+U", "Xoá toàn bộ ô soạn"),
+        help_line("Ctrl+X", "Huỷ trả lời"),
+        help_line("Esc", "Lùi về vùng trước"),
+        help_line("F2", "Kho nhãn dán: Enter chọn bộ, Enter lần 2 để gửi"),
+        help_line("F3", "Gửi tệp đính kèm bằng đường dẫn"),
+        help_line("l", "Dev log inspector (chỉ chế độ --dev)"),
+        Line::raw(""),
+        Line::from(Span::styled(
+            "Esc hoặc F1 để đóng trợ giúp.",
+            Style::default().fg(Color::DarkGray),
+        )),
+    ];
 
     let block = Block::default()
         .title(" Trợ giúp (↑↓/j/k cuộn, Esc/F1 đóng) ")

@@ -361,20 +361,12 @@ fn serve(listener: std::os::unix::net::UnixListener, on_show: impl Fn()) {
     }
 }
 
-/// Bring the GUI window back from the tray, a minimized state, or behind other windows.
-pub fn show_window(ctx: &eframe::egui::Context) {
+/// Record a pending show-window signal from an incoming single-instance event.
+pub fn request_show() {
     #[cfg(windows)]
     {
         SHOW_REQUESTED.store(true, Ordering::Release);
     }
-    #[cfg(not(windows))]
-    {
-        use eframe::egui::ViewportCommand;
-        ctx.send_viewport_cmd(ViewportCommand::Visible(true));
-        ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
-        ctx.send_viewport_cmd(ViewportCommand::Focus);
-    }
-    ctx.request_repaint();
 }
 
 #[cfg(all(test, unix))]

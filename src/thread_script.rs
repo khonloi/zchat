@@ -45,16 +45,29 @@ pub struct ScriptEvent {
 
 impl ScriptEvent {
     pub fn manual() -> Self {
-        Self { kind: "manual".into(), ..Default::default() }
+        Self {
+            kind: "manual".into(),
+            ..Default::default()
+        }
     }
     pub fn test() -> Self {
-        Self { kind: "test".into(), ..Default::default() }
+        Self {
+            kind: "test".into(),
+            ..Default::default()
+        }
     }
     pub fn interval() -> Self {
-        Self { kind: "interval".into(), ..Default::default() }
+        Self {
+            kind: "interval".into(),
+            ..Default::default()
+        }
     }
     pub fn message(text: &str, sender: &str) -> Self {
-        Self { kind: "message".into(), msg_text: text.to_string(), msg_sender: sender.to_string() }
+        Self {
+            kind: "message".into(),
+            msg_text: text.to_string(),
+            msg_sender: sender.to_string(),
+        }
     }
 }
 
@@ -85,7 +98,10 @@ pub fn parse_trigger(trigger: &str, trigger_arg: &str) -> TriggerKind {
         return TriggerKind::OnInterval(n.max(1));
     }
     if let Some(rest) = t.strip_prefix("on_keyword") {
-        let mut kw = rest.trim_start_matches([':', '=', '_', ' ']).trim().to_string();
+        let mut kw = rest
+            .trim_start_matches([':', '=', '_', ' '])
+            .trim()
+            .to_string();
         if kw.is_empty() {
             kw = trigger_arg.trim().to_string();
         }
@@ -160,19 +176,26 @@ const TIMEOUT_SECS: u64 = 5;
 const MAX_CODE_BYTES: usize = 50_000;
 const MAX_OUTBOX_PER_RUN: usize = 5;
 const MAX_TOAST_PER_RUN: usize = 5;
+const MAX_LOG_ENTRIES_PER_RUN: usize = 64;
+const MAX_LOG_ENTRY_CHARS: usize = 512;
 
 fn build_engine(
     db_path: String,
+    owner_thread_id: String,
     threads: Arc<Vec<crate::chat::Thread>>,
     outbox: Arc<Mutex<Vec<OutboxMsg>>>,
     toasts: Arc<Mutex<Vec<String>>>,
     logs: Arc<Mutex<Vec<(String, String)>>>,
 ) -> Engine {
     let mut engine = Engine::new();
-    // Không cho đọc file / module ngoài / eval động.
     engine.disable_symbol("import");
     engine.disable_symbol("eval");
     engine.set_max_operations(MAX_OPERATIONS);
+    engine.set_max_string_size(64 * 1024);
+    engine.set_max_array_size(1024);
+    engine.set_max_map_size(256);
+    engine.set_max_call_levels(32);
+    engine.set_max_expr_depths(32, 32);
     let start = Instant::now();
     engine.on_progress(move |_ops| {
         if start.elapsed() > std::time::Duration::from_secs(TIMEOUT_SECS) {
@@ -185,54 +208,69 @@ fn build_engine(
         let logs = logs.clone();
         engine.on_print(move |s: &str| {
             if let Ok(mut l) = logs.lock() {
-                l.push(("info".to_string(), s.to_string()));
+                if l.len() < MAX_LOG_ENTRIES_PER_RUN {
+                    l.push((
+                        "info".to_string(),
+                        s.chars().take(MAX_LOG_ENTRY_CHARS).collect(),
+                    ));
+                }
             }
         });
     }
     {
         let db = db_path.clone();
+        let owner = owner_thread_id.clone();
         let threads = threads.clone();
-        engine.register_fn(
-            "get_messages",
-            move |tid: &str, limit: i64| -> Array {
-                let lim = limit.clamp(1, 200) as usize;
-                let mut rows: Vec<(i64, String, String, String, bool)> = Vec::new();
-                if let Ok(store) = crate::store::MessageStore::open(&db) {
-                    if let Ok(all) = store.messages_for_all(tid) {
-                        for m in all {
-                            rows.push((m.ts, m.msg_id, m.sender_name, m.text, m.is_outgoing));
-                        }
+        engine.register_fn("get_messages", move |tid: &str, limit: i64| -> Array {
+            if tid != owner {
+                return Array::new();
+            }
+            let lim = limit.clamp(1, 200) as usize;
+            let mut rows: Vec<(i64, String, String, String, bool)> = Vec::new();
+            if let Ok(store) = crate::store::MessageStore::open(&db) {
+                if let Ok(all) = store.messages_for_all(tid) {
+                    for m in all {
+                        rows.push((m.ts, m.msg_id, m.sender_name, m.text, m.is_outgoing));
                     }
                 }
-                if let Some(t) = threads.iter().find(|t| t.id == tid) {
-                    for m in &t.messages {
-                        if m.id.is_empty() || !rows.iter().any(|(_, id, _, _, _)| *id == m.id) {
-                            rows.push((m.ts, m.id.clone(), m.sender.clone(), m.text.clone(), m.is_outgoing));
-                        }
+            }
+            if let Some(t) = threads.iter().find(|t| t.id == tid) {
+                for m in &t.messages {
+                    if m.id.is_empty() || !rows.iter().any(|(_, id, _, _, _)| *id == m.id) {
+                        rows.push((
+                            m.ts,
+                            m.id.clone(),
+                            m.sender.clone(),
+                            m.text.clone(),
+                            m.is_outgoing,
+                        ));
                     }
                 }
-                rows.sort_by_key(|(ts, _, _, _, _)| *ts);
-                rows.into_iter()
-                    .rev()
-                    .take(lim)
-                    .rev()
-                    .map(|(ts, id, sender, text, outgoing)| {
-                        let mut map = Map::new();
-                        map.insert("id".into(), Dynamic::from(id));
-                        map.insert("sender".into(), Dynamic::from(sender));
-                        map.insert("text".into(), Dynamic::from(text));
-                        map.insert("ts".into(), Dynamic::from(ts));
-                        map.insert("outgoing".into(), Dynamic::from(outgoing));
-                        Dynamic::from(map)
-                    })
-                    .collect()
-            },
-        );
+            }
+            rows.sort_by_key(|(ts, _, _, _, _)| *ts);
+            rows.into_iter()
+                .rev()
+                .take(lim)
+                .rev()
+                .map(|(ts, id, sender, text, outgoing)| {
+                    let mut map = Map::new();
+                    map.insert("id".into(), Dynamic::from(id));
+                    map.insert("sender".into(), Dynamic::from(sender));
+                    map.insert("text".into(), Dynamic::from(text));
+                    map.insert("ts".into(), Dynamic::from(ts));
+                    map.insert("outgoing".into(), Dynamic::from(outgoing));
+                    Dynamic::from(map)
+                })
+                .collect()
+        });
     }
-    // ── get_note / set_note ──
     {
         let db = db_path.clone();
+        let owner = owner_thread_id.clone();
         engine.register_fn("get_note", move |tid: &str| -> String {
+            if tid != owner {
+                return String::new();
+            }
             crate::store::MessageStore::open(&db)
                 .map(|s| s.get_group_note(tid))
                 .unwrap_or_default()
@@ -240,7 +278,11 @@ fn build_engine(
     }
     {
         let db = db_path.clone();
+        let owner = owner_thread_id.clone();
         engine.register_fn("set_note", move |tid: &str, note: &str| -> bool {
+            if tid != owner {
+                return false;
+            }
             let now = crate::login::unix_now();
             crate::store::MessageStore::open(&db)
                 .and_then(|mut s| {
@@ -253,7 +295,11 @@ fn build_engine(
     }
     {
         let db = db_path.clone();
+        let owner = owner_thread_id.clone();
         engine.register_fn("kv_get", move |tid: &str, key: &str| -> String {
+            if tid != owner || key.starts_with("__") {
+                return String::new();
+            }
             crate::store::MessageStore::open(&db)
                 .ok()
                 .and_then(|s| s.thread_kv_get(tid, key))
@@ -262,7 +308,11 @@ fn build_engine(
     }
     {
         let db = db_path.clone();
+        let owner = owner_thread_id.clone();
         engine.register_fn("kv_set", move |tid: &str, key: &str, val: &str| -> bool {
+            if tid != owner || key.starts_with("__") {
+                return false;
+            }
             crate::store::MessageStore::open(&db)
                 .and_then(|mut s| {
                     s.thread_kv_set(tid, key, val)?;
@@ -272,18 +322,22 @@ fn build_engine(
                 .unwrap_or(false)
         });
     }
-    // ── now_day(): ngày local YYYY-MM-DD (chống spam chào theo ngày) ──
     engine.register_fn("now_day", || -> String {
         chrono::Local::now().format("%Y-%m-%d").to_string()
     });
 
     {
         let db = db_path.clone();
+        let owner = owner_thread_id.clone();
         engine.register_fn("kv_list", move |tid: &str| -> Array {
+            if tid != owner {
+                return Array::new();
+            }
             crate::store::MessageStore::open(&db)
                 .map(|s| {
                     s.thread_kv_list(tid)
                         .into_iter()
+                        .filter(|k| !k.starts_with("__"))
                         .map(Dynamic::from)
                         .collect()
                 })
@@ -292,9 +346,13 @@ fn build_engine(
     }
     {
         let db = db_path.clone();
+        let owner = owner_thread_id.clone();
         let threads = threads.clone();
         engine.register_fn("thread_stats", move |tid: &str| -> Map {
             let mut map = Map::new();
+            if tid != owner {
+                return map;
+            }
             let store = crate::store::MessageStore::open(&db).ok();
             let thread = threads.iter().find(|t| t.id == tid);
             let st = crate::group_stats::compute_group_stats(store.as_ref(), thread);
@@ -308,7 +366,10 @@ fn build_engine(
                 "peak_hour".into(),
                 Dynamic::from(st.peak_hour.map(|h| h as i64).unwrap_or(-1)),
             );
-            map.insert("peak_hour_count".into(), Dynamic::from(st.peak_hour_count as i64));
+            map.insert(
+                "peak_hour_count".into(),
+                Dynamic::from(st.peak_hour_count as i64),
+            );
             map.insert(
                 "top_senders".into(),
                 Dynamic::from(
@@ -323,32 +384,37 @@ fn build_engine(
         });
     }
     {
-        engine.register_fn(
-            "send_queued",
-            move |tid: &str, text: &str| -> bool {
-                let t = text.trim();
-                if t.is_empty() {
-                    return false;
+        let owner = owner_thread_id;
+        engine.register_fn("send_queued", move |tid: &str, text: &str| -> bool {
+            if tid != owner {
+                return false;
+            }
+            let t = text.trim();
+            if t.is_empty() {
+                return false;
+            }
+            let short: String = t.chars().take(2000).collect();
+            if let Ok(mut o) = outbox.lock() {
+                if o.len() < MAX_OUTBOX_PER_RUN {
+                    o.push(OutboxMsg {
+                        thread_id: tid.to_string(),
+                        text: short,
+                    });
+                    return true;
                 }
-                let short: String = t.chars().take(2000).collect();
-                if let Ok(mut o) = outbox.lock() {
-                    if o.len() < MAX_OUTBOX_PER_RUN {
-                        o.push(OutboxMsg { thread_id: tid.to_string(), text: short });
-                        return true;
-                    }
-                }
-                false
-            },
-        );
+            }
+            false
+        });
     }
     {
         engine.register_fn("toast", move |msg: &str| {
-            if msg.trim().is_empty() {
+            let trimmed = msg.trim();
+            if trimmed.is_empty() {
                 return;
             }
             if let Ok(mut t) = toasts.lock() {
                 if t.len() < MAX_TOAST_PER_RUN {
-                    t.push(msg.to_string());
+                    t.push(trimmed.chars().take(256).collect());
                 }
             }
         });
@@ -357,7 +423,12 @@ fn build_engine(
         let logs = logs.clone();
         engine.register_fn("log", move |msg: &str| {
             if let Ok(mut l) = logs.lock() {
-                l.push(("info".to_string(), msg.to_string()));
+                if l.len() < MAX_LOG_ENTRIES_PER_RUN {
+                    l.push((
+                        "info".to_string(),
+                        msg.chars().take(MAX_LOG_ENTRY_CHARS).collect(),
+                    ));
+                }
             }
         });
     }
@@ -385,6 +456,7 @@ pub fn run_script(
     let logs: Arc<Mutex<Vec<(String, String)>>> = Arc::new(Mutex::new(Vec::new()));
     let engine = build_engine(
         db_path.to_string(),
+        thread_id.to_string(),
         Arc::new(threads.to_vec()),
         outbox.clone(),
         toasts.clone(),
@@ -401,7 +473,11 @@ pub fn run_script(
     let ret: Dynamic = engine
         .eval_ast_with_scope(&mut scope, &ast)
         .map_err(|e| anyhow::anyhow!("lỗi chạy: {e}"))?;
-    let output = if ret.is_unit() { String::new() } else { ret.to_string() };
+    let output = if ret.is_unit() {
+        String::new()
+    } else {
+        ret.to_string()
+    };
     let out = ScriptRunOutput {
         output,
         outbox: outbox.lock().map(|o| o.clone()).unwrap_or_default(),
@@ -416,11 +492,19 @@ pub fn run_script(
             }
         }
         if !out.output.is_empty() {
-            let _ = store.push_script_log(thread_id, &script.name, "info", &format!("→ {}", out.output));
+            let _ = store.push_script_log(
+                thread_id,
+                &script.name,
+                "info",
+                &format!("→ {}", out.output),
+            );
         }
     }
     // Ghi mốc chạy cho script interval (worker dùng để tính tới hạn).
-    if matches!(parse_trigger(&script.trigger, &script.trigger_arg), TriggerKind::OnInterval(_)) {
+    if matches!(
+        parse_trigger(&script.trigger, &script.trigger_arg),
+        TriggerKind::OnInterval(_)
+    ) {
         if let Ok(mut store) = crate::store::MessageStore::open(db_path) {
             let now = crate::login::unix_now().to_string();
             let _ = store.thread_kv_set(thread_id, &last_run_key(script.id), &now);
@@ -503,9 +587,24 @@ if event_kind == "message" && event_sender != "" {
 /// Danh sách template kèm sẵn: (id, tên hiển thị, trigger mặc định, mô tả).
 pub fn builtin_templates() -> Vec<(&'static str, &'static str, &'static str, &'static str)> {
     vec![
-        ("tong-hop-ngay", "📊 Tổng hợp ngày", "manual", "Đếm tin + top người gửi + từ khóa hot → ghi note"),
-        ("nhac-deadline", "⏰ Nhắc deadline", "on_interval_60", "Quét tin chứa 'deadline/hạn' mỗi 60 phút → toast"),
-        ("chao-thanh-vien-moi", "👋 Chào thành viên mới", "on_message", "Tin đầu của người lạ → gửi chào 1 lần/người/ngày"),
+        (
+            "tong-hop-ngay",
+            "📊 Tổng hợp ngày",
+            "manual",
+            "Đếm tin + top người gửi + từ khóa hot → ghi note",
+        ),
+        (
+            "nhac-deadline",
+            "⏰ Nhắc deadline",
+            "on_interval_60",
+            "Quét tin chứa 'deadline/hạn' mỗi 60 phút → toast",
+        ),
+        (
+            "chao-thanh-vien-moi",
+            "👋 Chào thành viên mới",
+            "on_message",
+            "Tin đầu của người lạ → gửi chào 1 lần/người/ngày",
+        ),
     ]
 }
 

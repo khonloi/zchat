@@ -4,11 +4,14 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use tokio::sync::Mutex;
-use zalo_rust::api_mcp::{handle_mcp_request, handle_rest_request, run_local_http_server};
+use zalo_rust::api_mcp::{
+    handle_mcp_request, handle_mcp_request_bound, handle_rest_request, run_local_http_server,
+};
 use zalo_rust::session::{LoginInfo, Session};
 use zalo_rust::store::{self, MessageStore, StoredMessage, StoredThread};
 
 static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
+static CWD_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[tokio::test]
 async fn local_http_requires_an_api_token_before_listening() {
@@ -27,12 +30,14 @@ async fn local_http_requires_an_api_token_before_listening() {
 }
 
 struct TempCwdGuard {
+    _lock: std::sync::MutexGuard<'static, ()>,
     original: PathBuf,
     temp_dir: PathBuf,
 }
 
 impl TempCwdGuard {
     fn new() -> Self {
+        let lock = CWD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let original = std::env::current_dir().unwrap();
         let temp_dir = std::env::temp_dir().join(format!(
             "ctdo-api-mcp-test-{}-{}",
@@ -41,7 +46,11 @@ impl TempCwdGuard {
         ));
         fs::create_dir_all(&temp_dir).unwrap();
         std::env::set_current_dir(&temp_dir).unwrap();
-        Self { original, temp_dir }
+        Self {
+            _lock: lock,
+            original,
+            temp_dir,
+        }
     }
 }
 
@@ -116,8 +125,14 @@ async fn dynamic_rest_and_mcp_track_account_switches_and_logout_isolation() {
         "when": "+15m"
     })
     .to_string();
-    let (code, body) =
-        handle_rest_request(&session, "POST", "/api/v1/messages/schedule", &sched_req_1, "").await;
+    let (code, body) = handle_rest_request(
+        &session,
+        "POST",
+        "/api/v1/messages/schedule",
+        &sched_req_1,
+        "",
+    )
+    .await;
     assert_eq!(code, 200);
     assert_eq!(body["ok"], true);
     assert_eq!(body["scheduled"]["text"], "scheduled for acc_1");
@@ -165,8 +180,14 @@ async fn dynamic_rest_and_mcp_track_account_switches_and_logout_isolation() {
         "when": "+15m"
     })
     .to_string();
-    let (code, body) =
-        handle_rest_request(&session, "POST", "/api/v1/messages/schedule", &sched_req_2, "").await;
+    let (code, body) = handle_rest_request(
+        &session,
+        "POST",
+        "/api/v1/messages/schedule",
+        &sched_req_2,
+        "",
+    )
+    .await;
     assert_eq!(code, 200);
     assert_eq!(body["scheduled"]["text"], "scheduled for acc_2");
 
@@ -201,8 +222,7 @@ async fn dynamic_rest_and_mcp_track_account_switches_and_logout_isolation() {
     assert_eq!(code, 200);
     assert!(body["threads"].as_array().unwrap().is_empty());
 
-    let (code, body) =
-        handle_rest_request(&session, "GET", "/api/v1/search?q=hello", "", "").await;
+    let (code, body) = handle_rest_request(&session, "GET", "/api/v1/search?q=hello", "", "").await;
     assert_eq!(code, 200);
     assert!(body["results"].as_array().unwrap().is_empty());
 
@@ -211,8 +231,14 @@ async fn dynamic_rest_and_mcp_track_account_switches_and_logout_isolation() {
     assert!(body["threads"].as_array().unwrap().is_empty());
     assert!(body["scheduled_messages"].as_array().unwrap().is_empty());
 
-    let (code, body) =
-        handle_rest_request(&session, "POST", "/api/v1/messages/schedule", &sched_req_1, "").await;
+    let (code, body) = handle_rest_request(
+        &session,
+        "POST",
+        "/api/v1/messages/schedule",
+        &sched_req_1,
+        "",
+    )
+    .await;
     assert_eq!(code, 400);
     assert_eq!(body["error"], "Chưa đăng nhập phiên Zalo");
 
@@ -270,4 +296,71 @@ async fn dynamic_rest_and_mcp_track_account_switches_and_logout_isolation() {
     assert_eq!(code, 200);
     assert_eq!(body["scheduled"]["text"], "scheduled for acc_1");
     assert!(explicit_db.exists());
+}
+
+#[tokio::test]
+async fn bound_mcp_isolates_resources_read_and_list_threads() {
+    let _guard = TempCwdGuard::new();
+    let mut base_session = Session::new(false, false, false).unwrap();
+    set_logged_in(&mut base_session, "acc_bound", "Bound User");
+    let session = Arc::new(Mutex::new(base_session));
+
+    seed_account_message("acc_bound", "t_allowed", "m_1", "allowed msg");
+    seed_account_message("acc_bound", "t_secret", "m_2", "secret msg");
+    let bound = Some("t_allowed".to_string());
+
+    let threads_res = handle_mcp_request_bound(
+        &session,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 10,
+            "method": "resources/read",
+            "params": { "uri": "zalo://threads" }
+        }),
+        "",
+        &bound,
+    )
+    .await
+    .unwrap();
+    let text = threads_res["result"]["contents"][0]["text"]
+        .as_str()
+        .unwrap();
+    assert!(text.contains("t_allowed"));
+    assert!(!text.contains("t_secret"));
+    assert!(!text.contains("secret msg"));
+
+    let sched_res = handle_mcp_request_bound(
+        &session,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 11,
+            "method": "resources/read",
+            "params": { "uri": "zalo://scheduled" }
+        }),
+        "",
+        &bound,
+    )
+    .await
+    .unwrap();
+    assert!(sched_res["result"]["contents"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("wrong_thread"));
+
+    let list_res = handle_mcp_request_bound(
+        &session,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 12,
+            "method": "tools/call",
+            "params": { "name": "zalo_list_threads", "arguments": {} }
+        }),
+        "",
+        &bound,
+    )
+    .await
+    .unwrap();
+    let list_text = list_res["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(list_text.contains("t_allowed"));
+    assert!(!list_text.contains("t_secret"));
 }

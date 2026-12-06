@@ -1,0 +1,32 @@
+{
+  "error_code": 0,
+  "error_message": "Successful",
+  "data": {
+    "poll_id": 90042,
+    "question": "Quán trưa nay ở đâu?",
+    "creator": "user-1001",
+    "joined": true,
+    "closed": false,
+    "allow_multi_choices": true,
+    "is_anonymous": false,
+    "is_hide_vote_preview": false,
+    "expired_time": 0,
+    "num_vote": 3,
+    "options": [
+      {
+        "option_id": 1,
+        "content": "Phở bò",
+        "votes": 2,
+        "voted": true,
+        "voters": ["user-1001", "user-2002"]
+      },
+      {
+        "option_id": 2,
+        "content": "Cơm tấm",
+        "votes": 1,
+        "voted": false,
+        "voters": ["user-3003"]
+      }
+    ]
+  }
+}

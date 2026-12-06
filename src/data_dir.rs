@@ -13,7 +13,9 @@ pub enum Platform<'a> {
     MacOs,
     /// `$XDG_DATA_HOME/ctdozlite`, else `~/.local/share/ctdozlite`.
     Linux { xdg_data_home: Option<&'a Path> },
-    /// The working directory (legacy behaviour, kept for Windows).
+    /// `%LOCALAPPDATA%\ctdozlite`, else falls back to `cwd` if unset.
+    Windows { local_app_data: Option<&'a Path> },
+    /// The working directory (explicit fallback).
     Other,
 }
 
@@ -114,6 +116,13 @@ pub fn resolve(
             };
             (data_home.join("ctdozlite"), true)
         }
+        Platform::Windows { local_app_data } => {
+            if let Some(dir) = local_app_data.filter(|p| !p.as_os_str().is_empty()) {
+                (dir.join("ctdozlite"), true)
+            } else {
+                (cwd.to_path_buf(), false)
+            }
+        }
         Platform::Other => (cwd.to_path_buf(), false),
     };
     if let Some(prof) = profile_name {
@@ -162,20 +171,30 @@ pub fn initialize(args: &[String]) -> Result<PathBuf> {
         std::env::current_exe().context("Không xác định được đường dẫn chương trình")?;
     let home = std::env::var_os("HOME").map(PathBuf::from);
     let xdg_data_home = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from);
+    let local_app_data = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
     let platform = if cfg!(target_os = "macos") {
         Platform::MacOs
     } else if cfg!(target_os = "linux") {
         Platform::Linux {
             xdg_data_home: xdg_data_home.as_deref(),
         }
+    } else if cfg!(target_os = "windows") {
+        Platform::Windows {
+            local_app_data: local_app_data.as_deref(),
+        }
     } else {
         Platform::Other
     };
     let (path, private) = resolve(args, &cwd, &executable, home.as_deref(), platform)?;
-    if matches!(platform, Platform::Linux { .. }) && !has_explicit_data_dir(args) {
-        // Before 0.1.3 Linux stored everything in the working directory, so data sits in
-        // whichever folder the app was started from (usually HOME for menu launches).
-        let candidates = legacy_candidates(&path, &cwd, home.as_deref());
+    if matches!(platform, Platform::Linux { .. } | Platform::Windows { .. })
+        && !has_explicit_data_dir(args)
+    {
+        let fallback = if cfg!(target_os = "windows") {
+            executable.parent()
+        } else {
+            home.as_deref()
+        };
+        let candidates = legacy_candidates(&path, &cwd, fallback);
         match migrate_legacy_data(&path, &candidates) {
             Ok(Some(from)) => eprintln!(
                 "📦 Đã chuyển dữ liệu cũ từ {} sang {} (bản gốc vẫn được giữ nguyên)",
@@ -183,7 +202,10 @@ pub fn initialize(args: &[String]) -> Result<PathBuf> {
                 path.display()
             ),
             Ok(None) => {}
-            Err(e) => eprintln!("⚠️ Không chuyển được dữ liệu cũ sang {}: {e:#}", path.display()),
+            Err(e) => eprintln!(
+                "⚠️ Không chuyển được dữ liệu cũ sang {}: {e:#}",
+                path.display()
+            ),
         }
     }
     prepare(&path, private)?;
@@ -260,10 +282,10 @@ fn data_mtime(dir: &Path) -> std::time::SystemTime {
         "app_settings.json",
         "app_lock.json",
     ]
-        .iter()
-        .filter_map(|name| std::fs::metadata(dir.join(name)).ok()?.modified().ok())
-        .max()
-        .unwrap_or(std::time::UNIX_EPOCH)
+    .iter()
+    .filter_map(|name| std::fs::metadata(dir.join(name)).ok()?.modified().ok())
+    .max()
+    .unwrap_or(std::time::UNIX_EPOCH)
 }
 
 /// Copy legacy data into a new, empty `target`. Picks the most recently used candidate,
@@ -342,6 +364,11 @@ fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
         std::fs::set_permissions(to, meta.permissions())?;
     } else {
         std::fs::copy(from, to)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(to, std::fs::Permissions::from_mode(0o600));
+        }
     }
     Ok(())
 }

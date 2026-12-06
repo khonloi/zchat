@@ -94,8 +94,52 @@ jobs:
             libgtk-3-dev
       - name: Enforce repository invariants
         run: python3 scripts/check_invariants.py
+      - name: Check compiler warnings
+        env:
+          RUSTFLAGS: "-D warnings"
+        run: cargo check --all-targets --locked
+      - name: Lint with Clippy
+        run: cargo clippy --all-targets --locked -- -D warnings
       - name: Run test suite
         run: cargo test --locked
+
+  test-windows:
+    name: Cargo Test Suite (Windows x86_64)
+    needs: prepare
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Enforce repository invariants
+        run: python scripts/check_invariants.py
+      - name: Run test suite
+        run: cargo test --locked
+
+  test-macos:
+    name: Cargo Test Suite (macOS)
+    needs: prepare
+    runs-on: macos-latest
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+      LIBOPUS_STATIC: "1"
+      LIBOPUS_NO_PKG: "1"
+      OPUS_STATIC: "1"
+      OPUS_NO_PKG: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+      - name: Ensure CMake is available
+        run: command -v cmake >/dev/null 2>&1 || brew install cmake
+      - name: Enforce repository invariants
+        run: python3 scripts/check_invariants.py
+      - name: Run test suite
+        run: |
+          CMAKE_TOOLCHAIN_FILE="$PWD/packaging/macos/toolchain-arm64.cmake" \
+            cargo test --locked
 
   # 1. Universal Linux packages built on Ubuntu 22.04 LTS (glibc 2.35, statically linked libopus + sqlite3 + rustls)
   # Produces: .deb (Debian/Ubuntu/Mint/Kali/Pop!_OS), .rpm (Fedora/RHEL/Rocky/Alma/openSUSE), .AppImage (all distros), .tar.gz (Arch/Void/Gentoo/any distro)
@@ -193,7 +237,8 @@ jobs:
           fi
           EOF
           chmod +x AppDir/AppRun
-          curl -fsSL -o appimagetool "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage"
+          curl -fsSL -o appimagetool "https://github.com/AppImage/appimagetool/releases/download/1.9.0/appimagetool-x86_64.AppImage"
+          echo "e8c1169c4af66c3184d7ee110713d4be04befe671fa358e2c1591ee840553b03  appimagetool" | sha256sum -c -
           chmod +x appimagetool
           ARCH=x86_64 ./appimagetool --appimage-extract-and-run AppDir "dist/ctdozlite-${VERSION}-x86_64.AppImage"
           chmod +x "dist/ctdozlite-${VERSION}-x86_64.AppImage"
@@ -228,7 +273,6 @@ jobs:
       - uses: actions/checkout@v4
       - name: Install build dependencies & update Rust stable (Debian 11 Bullseye)
         run: |
-          sed -i '/bullseye-security/d' /etc/apt/sources.list /etc/apt/sources.list.d/* 2>/dev/null || true
           apt-get update
           apt-get install -y --no-upgrade build-essential cmake pkg-config \
             libasound2-dev libxcb-render0-dev libxcb-shape0-dev \
@@ -254,7 +298,7 @@ jobs:
           Section: net
           Priority: optional
           Architecture: amd64
-          Depends: libc6 (>= 2.31), libasound2 | libasound2t64
+          Depends: libc6 (>= 2.31), libasound2 | libasound2t64, libx11-6, libxcb1, libxkbcommon0, libgl1
           Recommends: ffmpeg, zenity, xclip, wl-clipboard, fonts-noto-core
           Maintainer: TIPC1110 <tienichpc1110@gmail.com>
           Description: Lightweight native Zalo PC client written in Rust (glibc 2.31+ compatible)
@@ -394,6 +438,7 @@ jobs:
             python3 packaging/macos/validate-native-bundle.py "$stage_dir/ctdozlite.app" --arches "$helper_arches"
             cp packaging/macos/Info.plist "$stage_dir/ctdozlite.app/Contents/Info.plist"
             plutil -replace CFBundleShortVersionString -string "$VER" "$stage_dir/ctdozlite.app/Contents/Info.plist"
+            plutil -replace CFBundleVersion -string "$VER" "$stage_dir/ctdozlite.app/Contents/Info.plist"
             printf 'APPL????' > "$stage_dir/ctdozlite.app/Contents/PkgInfo"
             if [ -f build_icon/AppIcon.icns ]; then
               cp build_icon/AppIcon.icns "$stage_dir/ctdozlite.app/Contents/Resources/AppIcon.icns"

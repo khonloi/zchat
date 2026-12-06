@@ -14,7 +14,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 /// Resolved endpoint a provider call needs. No secrets stored here by default.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LlmEndpoint {
     pub base_url: String,
     pub api_key: String,
@@ -22,6 +22,24 @@ pub struct LlmEndpoint {
     /// Where this came from: `settings` | `opencode:<ref>` | `ollama-default` | `manual`.
     #[serde(default)]
     pub source: String,
+}
+
+impl std::fmt::Debug for LlmEndpoint {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LlmEndpoint")
+            .field("base_url", &self.base_url)
+            .field(
+                "api_key",
+                &if self.api_key.is_empty() {
+                    "<empty>"
+                } else {
+                    "[REDACTED]"
+                },
+            )
+            .field("model", &self.model)
+            .field("source", &self.source)
+            .finish()
+    }
 }
 
 impl LlmEndpoint {
@@ -112,6 +130,23 @@ pub fn resolve_endpoint(overrides: (&str, &str, &str)) -> LlmEndpoint {
     }
 }
 
+fn validate_llm_transport(base_url: &str, api_key: &str) -> anyhow::Result<()> {
+    let Ok(u) = reqwest::Url::parse(base_url.trim()) else {
+        anyhow::bail!("LLM URL không hợp lệ");
+    };
+    if !matches!(u.scheme(), "http" | "https") {
+        anyhow::bail!("LLM URL chỉ hỗ trợ http/https");
+    }
+    if u.scheme() == "http" && !api_key.trim().is_empty() {
+        let host = u.host_str().unwrap_or("").to_ascii_lowercase();
+        let is_loopback = matches!(host.as_str(), "localhost" | "127.0.0.1" | "::1" | "[::1]");
+        if !is_loopback {
+            anyhow::bail!("từ chối gửi LLM API key qua http:// không mã hoá tới máy chủ từ xa");
+        }
+    }
+    Ok(())
+}
+
 /// One OpenAI-compatible `/chat/completions` call (async core).
 pub async fn chat_completions(
     ep: &LlmEndpoint,
@@ -121,11 +156,11 @@ pub async fn chat_completions(
     if ep.is_stub() {
         anyhow::bail!("chưa cấu hình LLM");
     }
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(120))
-        .build()?;
+    validate_llm_transport(&ep.base_url, &ep.api_key)?;
+    let client = crate::endpoints::shared_http_client();
     let mut req = client
         .post(format!("{}/chat/completions", ep.base_url))
+        .timeout(std::time::Duration::from_secs(120))
         .json(&serde_json::json!({
             "model": ep.model,
             "stream": false,
@@ -156,9 +191,15 @@ pub async fn chat_completions(
 
 /// Blocking wrapper for the sync `LlmProvider` trait. Must be called
 /// outside an async runtime (GUI/TUI worker threads).
-pub fn chat_completions_blocking(ep: &LlmEndpoint, system: &str, user: &str) -> anyhow::Result<String> {
+pub fn chat_completions_blocking(
+    ep: &LlmEndpoint,
+    system: &str,
+    user: &str,
+) -> anyhow::Result<String> {
     if tokio::runtime::Handle::try_current().is_ok() {
-        anyhow::bail!("chat_completions_blocking gọi trong async runtime — dùng chat_completions().await");
+        anyhow::bail!(
+            "chat_completions_blocking gọi trong async runtime — dùng chat_completions().await"
+        );
     }
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -170,18 +211,12 @@ pub fn chat_completions_blocking(ep: &LlmEndpoint, system: &str, user: &str) -> 
 /// Ollama-native `/api/tags` fallback (same host, strip trailing `/v1`).
 pub async fn fetch_models(base_url: &str, api_key: &str) -> Vec<String> {
     let base = base_url.trim().trim_end_matches('/');
-    if base.is_empty() {
+    if base.is_empty() || validate_llm_transport(base, api_key).is_err() {
         return Vec::new();
     }
-    let client = match reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(15))
-        .build()
-    {
-        Ok(c) => c,
-        Err(_) => return Vec::new(),
-    };
+    let client = crate::endpoints::shared_http_client();
     let get = |url: String| {
-        let mut r = client.get(url);
+        let mut r = client.get(url).timeout(std::time::Duration::from_secs(15));
         if !api_key.trim().is_empty() {
             r = r.bearer_auth(api_key.trim());
         }
@@ -314,13 +349,19 @@ pub const VENDOR_REGISTRY: &[VendorDef] = &[
         name: "together",
         base_url: "https://api.together.xyz/v1",
         env_key: "TOGETHER_API_KEY",
-        models: &["meta-llama/Llama-4-Maverick-17B-128E-Instruct-FP8", "Qwen/Qwen3-235B-A22B-fp8"],
+        models: &[
+            "meta-llama/Llama-4-Maverick-17B-128E-Instruct-FP8",
+            "Qwen/Qwen3-235B-A22B-fp8",
+        ],
     },
     VendorDef {
         name: "fireworks",
         base_url: "https://api.fireworks.ai/inference/v1",
         env_key: "FIREWORKS_API_KEY",
-        models: &["accounts/fireworks/models/kimi-k2-instruct", "accounts/fireworks/models/glm-4-6"],
+        models: &[
+            "accounts/fireworks/models/kimi-k2-instruct",
+            "accounts/fireworks/models/glm-4-6",
+        ],
     },
     VendorDef {
         name: "deepinfra",
@@ -417,8 +458,7 @@ pub fn list_models() -> Vec<(String, String, String)> {
     if let Some(path) = opencode_config_path() {
         if let Ok(text) = std::fs::read_to_string(&path) {
             if let Ok(cfg) = serde_json::from_str::<OpencodeConfig>(&text) {
-                let mut provs: Vec<(&String, &OpencodeProvider)> =
-                    cfg.provider.iter().collect();
+                let mut provs: Vec<(&String, &OpencodeProvider)> = cfg.provider.iter().collect();
                 provs.sort_by_key(|(n, _)| n.as_str());
                 for (prov, p) in provs {
                     let url = p.options.base_url.trim().trim_end_matches('/').to_string();
@@ -467,7 +507,10 @@ pub fn opencode_model_info() -> Option<(String, String)> {
     if url.is_empty() {
         return None;
     }
-    Some((format!("{prov}/{id}"), url.trim_end_matches('/').to_string()))
+    Some((
+        format!("{prov}/{id}"),
+        url.trim_end_matches('/').to_string(),
+    ))
 }
 
 /// Provider glue: builds prompts from [`crate::group_llm::GroupContext`]
@@ -504,8 +547,14 @@ impl UnifiedProvider {
         }
     }
 
-    pub fn sys_and_user(&self, ctx: &crate::group_llm::GroupContext, q: Option<&str>) -> (String, String) {
-        let system = "Bạn là trợ lý tóm tắt và hỏi đáp hội thoại Zalo. Trả lời ngắn gọn, tiếng Việt.".to_string();
+    pub fn sys_and_user(
+        &self,
+        ctx: &crate::group_llm::GroupContext,
+        q: Option<&str>,
+    ) -> (String, String) {
+        let system =
+            "Bạn là trợ lý tóm tắt và hỏi đáp hội thoại Zalo. Trả lời ngắn gọn, tiếng Việt."
+                .to_string();
         let mut u = format!(
             "Hội thoại: {}\nGhi chú: {}\nThống kê: {}\n",
             ctx.thread_name, ctx.note, ctx.stats_summary

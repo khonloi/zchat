@@ -124,6 +124,41 @@ fn verify_asset_magic(asset_name: &str, bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
+/// Verify that an update/release URL uses HTTPS on an official GitHub release host.
+pub fn is_trusted_release_url(raw: &str) -> bool {
+    let Ok(u) = reqwest::Url::parse(raw.trim()) else {
+        return false;
+    };
+    if u.scheme() != "https" {
+        return false;
+    }
+    let host = u
+        .host_str()
+        .unwrap_or("")
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    matches!(
+        host.as_str(),
+        "github.com"
+            | "objects.githubusercontent.com"
+            | "release-assets.githubusercontent.com"
+            | "github-releases.githubusercontent.com"
+    )
+}
+
+fn is_allowed_download_url(raw: &str) -> bool {
+    if is_trusted_release_url(raw) {
+        return true;
+    }
+    let Ok(u) = reqwest::Url::parse(raw.trim()) else {
+        return false;
+    };
+    u.scheme() == "http" && matches!(u.host_str(), Some("127.0.0.1" | "localhost"))
+}
+
+/// Optional pinned release manifest signing key (Ed25519 hex); `None` until provisioned in CI.
+pub const RELEASE_SIGNING_PUBKEY_HEX: Option<&str> = None;
+
 /// Verify asset filename safety, required SHA-256 digest, and platform binary/archive magic bytes.
 ///
 /// # Errors
@@ -154,6 +189,9 @@ pub async fn download_release(
     request: &DownloadRequest<'_>,
     mut progress: impl FnMut(u64, u64),
 ) -> Result<Vec<u8>, String> {
+    if !is_allowed_download_url(request.url) {
+        return Err("Từ chối tải bản cập nhật từ máy chủ không tin cậy".into());
+    }
     validate_asset_name(request.asset_name)?;
     let limits = request.limits;
     if limits.min_bytes > limits.max_bytes || limits.max_bytes > usize::MAX as u64 {
@@ -416,6 +454,54 @@ pub fn install_release(
     prepare_install(bytes, destination, portable)?.finish(launch)
 }
 
+/// Stage and atomically replace a Windows portable executable (moving the running `.exe`
+/// to a private sibling backup before renaming the staged file into place).
+pub fn install_windows_portable_release(
+    bytes: &[u8],
+    destination: &Path,
+    launch: impl FnOnce(&Path) -> Result<(), String>,
+) -> Result<(), String> {
+    let meta = fs::symlink_metadata(destination)
+        .map_err(|e| format!("Đọc đích cập nhật thất bại: {e}"))?;
+    if !meta.file_type().is_file() {
+        return Err("Đích cập nhật không phải file thông thường".into());
+    }
+    let (stage, mut stage_file) = staging_file(destination)?;
+    let write_res = (|| {
+        stage_file.write_all(bytes)?;
+        stage_file.sync_all()
+    })();
+    drop(stage_file);
+    if let Err(e) = write_res {
+        remove_staging(&stage);
+        return Err(format!("Ghi file cập nhật thất bại: {e}"));
+    }
+    let (old_backup, backup_file) = match staging_file(destination) {
+        Ok(v) => v,
+        Err(e) => {
+            remove_staging(&stage);
+            return Err(e);
+        }
+    };
+    drop(backup_file);
+    let _ = fs::remove_file(&old_backup);
+    if let Err(e) = fs::rename(destination, &old_backup) {
+        remove_staging(&stage);
+        return Err(format!("Không thể di chuyển bản thực thi hiện tại: {e}"));
+    }
+    if let Err(e) = fs::rename(&stage, destination) {
+        let _ = fs::rename(&old_backup, destination);
+        remove_staging(&stage);
+        return Err(format!("Thay thế bản cập nhật thất bại: {e}"));
+    }
+    if let Err(e) = launch(destination) {
+        let _ = fs::remove_file(destination);
+        let _ = fs::rename(&old_backup, destination);
+        return Err(format!("Khởi chạy bản mới thất bại, đã hoàn tác: {e}"));
+    }
+    Ok(())
+}
+
 /// Metadata parsed from GitHub Releases REST API (`/repos/{owner}/{repo}/releases/latest`)
 /// or the static `latest.json` release manifest.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -523,9 +609,9 @@ pub fn select_platform_asset_score(name: &str, target_os: &str, target_arch: &st
                 return 0;
             }
             let fmt_offset = if is_dmg { 0 } else { -15 };
-            let base = if (target_arch == "aarch64" || target_arch == "arm64") && has_arm64 {
-                110
-            } else if (target_arch == "x86_64" || target_arch == "amd64") && has_x64 {
+            let base = if ((target_arch == "aarch64" || target_arch == "arm64") && has_arm64)
+                || ((target_arch == "x86_64" || target_arch == "amd64") && has_x64)
+            {
                 110
             } else if !has_arm64 && !has_x64 {
                 100
@@ -572,14 +658,19 @@ pub fn parse_sha256sums_for_asset(sha256sums_text: &str, asset_name: &str) -> Op
             continue;
         }
         // Support BSD-style `SHA256 (filename) = <hash>`
-        if let Some(rest) = line.strip_prefix("SHA256 (").or_else(|| line.strip_prefix("sha256 ("))
+        if let Some(rest) = line
+            .strip_prefix("SHA256 (")
+            .or_else(|| line.strip_prefix("sha256 ("))
         {
             if let Some((fname, hash_part)) = rest.split_once(") =") {
                 let clean_fname = fname
                     .trim()
                     .trim_start_matches('*')
                     .trim_start_matches("./");
-                let base_fname = clean_fname.rsplit(['/', '\\']).next().unwrap_or(clean_fname);
+                let base_fname = clean_fname
+                    .rsplit(['/', '\\'])
+                    .next()
+                    .unwrap_or(clean_fname);
                 let hash = hash_part
                     .trim()
                     .strip_prefix("sha256:")
@@ -593,14 +684,19 @@ pub fn parse_sha256sums_for_asset(sha256sums_text: &str, asset_name: &str) -> Op
             }
         }
         let mut parts = line.split_whitespace();
-        let Some(raw_hash) = parts.next() else { continue };
+        let Some(raw_hash) = parts.next() else {
+            continue;
+        };
         let Some(fname) = parts.next() else { continue };
         let hash = raw_hash.strip_prefix("sha256:").unwrap_or(raw_hash);
         let clean_fname = fname
             .trim_matches(['`', '"', '\''])
             .trim_start_matches('*')
             .trim_start_matches("./");
-        let base_fname = clean_fname.rsplit(['/', '\\']).next().unwrap_or(clean_fname);
+        let base_fname = clean_fname
+            .rsplit(['/', '\\'])
+            .next()
+            .unwrap_or(clean_fname);
         if (clean_fname == asset_name || base_fname == asset_name)
             && hash.len() == 64
             && hash.bytes().all(|b| b.is_ascii_hexdigit())
@@ -643,13 +739,14 @@ pub fn parse_github_release_value(
         .trim()
         .to_string();
 
+    let fallback_html = format!("https://github.com/{repo_slug}/releases/tag/v{latest_ver}");
     let html_url = rel
         .get("html_url")
         .or_else(|| rel.get("release_url"))
         .and_then(|v| v.as_str())
-        .filter(|s| !s.is_empty())
+        .filter(|s| !s.is_empty() && is_trusted_release_url(s))
         .map(str::to_string)
-        .unwrap_or_else(|| format!("https://github.com/{repo_slug}/releases/tag/v{latest_ver}"));
+        .unwrap_or(fallback_html);
 
     let published_at = rel
         .get("published_at")
@@ -675,11 +772,11 @@ pub fn parse_github_release_value(
                 .and_then(|v| v.as_str())
                 .unwrap_or("");
             let sz = a.get("size").and_then(|v| v.as_u64()).unwrap_or(0);
-            if name.eq_ignore_ascii_case("SHA256SUMS.txt") && !dl.is_empty() {
+            if name.eq_ignore_ascii_case("SHA256SUMS.txt") && is_trusted_release_url(dl) {
                 sha256sums_url = Some(dl.to_string());
                 continue;
             }
-            if name.is_empty() || dl.is_empty() {
+            if name.is_empty() || !is_trusted_release_url(dl) {
                 continue;
             }
             let score = select_platform_asset_score(name, target_os, target_arch);
@@ -755,69 +852,131 @@ pub fn notify_os_new_update(latest_version: &str, current_version: &str, release
     } else {
         format!("{release_title} đã sẵn sàng trên GitHub (hiện tại: v{current_version}). Mở ứng dụng để cập nhật ngay!")
     };
+    crate::os_notify::notify_update(&title, &body);
+}
 
-    #[cfg(target_os = "macos")]
+#[derive(Debug, Clone)]
+pub struct UpdateCheckResult {
+    pub current_version: String,
+    pub latest_version: String,
+    pub has_update: bool,
+    pub release_title: String,
+    pub release_notes: String,
+    pub html_url: String,
+    pub download_url: Option<String>,
+    pub asset_name: Option<String>,
+    pub asset_size: u64,
+    pub expected_sha256: Option<String>,
+    pub published_at: String,
+}
+
+const GITHUB_REPO: &str = "ctdoteam1110/ctdozlite";
+
+/// Query GitHub Releases API (`/repos/ctdoteam1110/ctdozlite/releases/latest`) for updates.
+pub async fn fetch_github_latest_release() -> Result<UpdateCheckResult, String> {
+    let current_ver = env!("CARGO_PKG_VERSION").to_string();
+    let client = reqwest::Client::builder()
+        .user_agent(format!("ctdozlite/{current_ver}"))
+        .timeout(Duration::from_secs(12))
+        .build()
+        .map_err(|e| format!("Khởi tạo HTTP client thất bại: {e}"))?;
+
+    let latest_url = format!("https://api.github.com/repos/{GITHUB_REPO}/releases/latest");
+    let mut rel_json: Option<serde_json::Value> = None;
+
+    if let Ok(resp) = client
+        .get(&latest_url)
+        .header("Accept", "application/vnd.github+json")
+        .header("X-GitHub-Api-Version", "2022-11-28")
+        .send()
+        .await
     {
-        let esc_title = title.replace('\\', "\\\\").replace('"', "\\\"");
-        let esc_body = body.replace('\\', "\\\\").replace('"', "\\\"");
-        let script = format!(
-            "display notification \"{esc_body}\" with title \"{esc_title}\" sound name \"Glass\""
-        );
-        let _ = std::process::Command::new("osascript")
-            .args(["-e", &script])
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn();
+        if resp.status().is_success() {
+            if let Ok(v) = resp.json::<serde_json::Value>().await {
+                rel_json = Some(v);
+            }
+        }
     }
 
-    #[cfg(target_os = "linux")]
-    {
-        let _ = std::process::Command::new("notify-send")
-            .args([
-                "-a",
-                "ctdozlite",
-                "-i",
-                "software-update-available",
-                &title,
-                &body,
-            ])
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn();
+    if rel_json.is_none() {
+        let list_url = format!("https://api.github.com/repos/{GITHUB_REPO}/releases?per_page=5");
+        if let Ok(resp) = client
+            .get(&list_url)
+            .header("Accept", "application/vnd.github+json")
+            .header("X-GitHub-Api-Version", "2022-11-28")
+            .send()
+            .await
+        {
+            if resp.status().is_success() {
+                if let Ok(arr) = resp.json::<serde_json::Value>().await {
+                    if let Some(first) = arr
+                        .as_array()
+                        .and_then(|a| {
+                            a.iter()
+                                .find(|r| {
+                                    !r.get("draft").and_then(|v| v.as_bool()).unwrap_or(false)
+                                })
+                                .or_else(|| a.first())
+                        })
+                        .cloned()
+                    {
+                        rel_json = Some(first);
+                    }
+                }
+            }
+        }
     }
 
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        let esc_title = title.replace('\'', "''");
-        let esc_body = body.replace('\'', "''");
-        let ps_script = format!(
-            "Add-Type -AssemblyName System.Windows.Forms; \
-             $n = New-Object System.Windows.Forms.NotifyIcon; \
-             $n.Icon = [System.Drawing.SystemIcons]::Information; \
-             $n.BalloonTipTitle = '{esc_title}'; \
-             $n.BalloonTipText = '{esc_body}'; \
-             $n.Visible = $true; \
-             $n.ShowBalloonTip(6000); \
-             Start-Sleep -Seconds 6; \
-             $n.Dispose();"
-        );
-        let _ = std::process::Command::new("powershell")
-            .args([
-                "-NoProfile",
-                "-NonInteractive",
-                "-WindowStyle",
-                "Hidden",
-                "-Command",
-                &ps_script,
-            ])
-            .creation_flags(CREATE_NO_WINDOW)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn();
+    if rel_json.is_none() {
+        let cdn_manifest_url =
+            format!("https://github.com/{GITHUB_REPO}/releases/latest/download/latest.json");
+        if let Ok(resp) = client.get(&cdn_manifest_url).send().await {
+            if resp.status().is_success() {
+                if let Ok(manifest) = resp.json::<serde_json::Value>().await {
+                    rel_json = Some(manifest);
+                }
+            }
+        }
     }
+
+    let Some(rel) = rel_json else {
+        return Err("Không truy cập được máy chủ GitHub Releases API".into());
+    };
+
+    let mut meta = parse_github_release_value(
+        &rel,
+        &current_ver,
+        GITHUB_REPO,
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+    );
+
+    if meta.expected_sha256.is_none() {
+        if let (Some(ref s_url), Some(ref b_name)) = (&meta.sha256sums_url, &meta.asset_name) {
+            if let Ok(resp) = client.get(s_url).send().await {
+                if let Ok(txt) = resp.text().await {
+                    meta.expected_sha256 = parse_sha256sums_for_asset(&txt, b_name);
+                }
+            }
+        }
+    }
+
+    Ok(UpdateCheckResult {
+        current_version: meta.current_version,
+        latest_version: meta.latest_version,
+        has_update: meta.has_update,
+        release_title: meta.release_title,
+        release_notes: meta.release_notes,
+        html_url: meta.html_url,
+        download_url: meta.download_url,
+        asset_name: meta.asset_name,
+        asset_size: meta.asset_size,
+        expected_sha256: meta.expected_sha256,
+        published_at: meta.published_at,
+    })
+}
+
+/// Alias used by non-GUI callers checking for updates.
+pub async fn check_github_release_cli() -> Result<UpdateCheckResult, String> {
+    fetch_github_latest_release().await
 }

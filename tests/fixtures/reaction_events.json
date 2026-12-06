@@ -1,0 +1,30 @@
+{
+  "reacts": [
+    {
+      "msgId": "880011223344",
+      "cliMsgId": "1700000001000",
+      "uidFrom": "user-2002",
+      "idTo": "thread-1001",
+      "ts": 1795000001000,
+      "content": {
+        "rType": 5,
+        "rMsg": [
+          { "gMsgID": "500100200300", "cMsgID": "1700000000111" }
+        ]
+      }
+    }
+  ],
+  "reactGroups": [
+    {
+      "msgId": "880011223345",
+      "cliMsgId": "1700000002000",
+      "uidFrom": "user-3003",
+      "idTo": "990011",
+      "ts": 1795000002000,
+      "content": {
+        "params": "{\"rType\":-1,\"rMsg\":[{\"gMsgID\":\"500100200300\",\"cMsgID\":\"1700000000111\"}]}"
+      },
+      "msgKey": "g990011"
+    }
+  ]
+}

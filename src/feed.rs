@@ -285,7 +285,8 @@ pub(crate) fn enrich_feed_item_author_from_profiles(
                 item.author.display_name = prof.zalo_name.clone();
             }
         }
-        if (item.author.avatar_url.trim().is_empty() || item.author.avatar_url.ends_with("/default"))
+        if (item.author.avatar_url.trim().is_empty()
+            || item.author.avatar_url.ends_with("/default"))
             && !prof.avatar_url.trim().is_empty()
             && !prof.avatar_url.ends_with("/default")
         {
@@ -506,12 +507,14 @@ pub mod packet {
     pub const ERR_FEED_NO_NETWORK: i32 = 50001;
 
     /// Phiên bản client Zalo (`AbstractC27691d.f126612a` trong APK 26.10.02)
+    #[allow(clippy::inconsistent_digit_grouping)]
     pub const CLIENT_VERSION: i32 = 26_10_02_903;
     pub const CMD_TYPE_REQUEST: u8 = 3;
 
     /// Tạo payload nhị phân chuẩn `pw0.e.d` (52 bytes):
     /// `u8(1) + i32(client_version) + i32(lang_platform) + u8(tab) + i32(page) + i32(count)`
     /// `+ i64(last_feed_id_server) + i64(last_feed_id_local) + i64(max_feed_id) + i64(feed_version) + i16(source_enum)`
+    #[allow(clippy::too_many_arguments)]
     pub fn build_timeline_payload_with_cursors(
         tab: u8,
         page: i32,
@@ -665,7 +668,7 @@ impl crate::session::Session {
 
         // Fallback sang batch v2 cho 1 UID nếu endpoint v1 trả lỗi
         if let Ok(mut list) = self
-            .get_friend_social_profiles_batch(&[clean_target.clone()])
+            .get_friend_social_profiles_batch(std::slice::from_ref(&clean_target))
             .await
         {
             if let Some(p) = list.pop() {
@@ -818,12 +821,11 @@ impl crate::session::Session {
 
         let my_profile_opt = self.get_my_social_profile().await.ok();
         if let Some(ref mp) = my_profile_opt {
-            if !is_placeholder_author_name(&mp.display_name, &my_uid)
-                || is_placeholder_author_name(&my_name, &my_uid)
+            if (!is_placeholder_author_name(&mp.display_name, &my_uid)
+                || is_placeholder_author_name(&my_name, &my_uid))
+                && !mp.display_name.trim().is_empty()
             {
-                if !mp.display_name.trim().is_empty() {
-                    my_name = mp.display_name.clone();
-                }
+                my_name = mp.display_name.clone();
             }
             if !mp.avatar_url.is_empty() {
                 my_ava = mp.avatar_url.clone();
@@ -835,7 +837,13 @@ impl crate::session::Session {
                 let my_ts_ms = my_profile_opt
                     .as_ref()
                     .and_then(|p| p.last_action_time)
-                    .map(|t| if t < 100_000_000_000 { (t * 1000) as i64 } else { t as i64 })
+                    .map(|t| {
+                        if t < 100_000_000_000 {
+                            (t * 1000) as i64
+                        } else {
+                            t as i64
+                        }
+                    })
                     .unwrap_or(now_ms);
                 let feed_id = format!("my_album_{my_uid}");
                 seen_feed_ids.insert(feed_id.clone());
@@ -1016,7 +1024,13 @@ impl crate::session::Session {
                 if let Some(prof) = profile_map.get(&clean_uid) {
                     let ts = prof
                         .last_action_time
-                        .map(|t| if t < 100_000_000_000 { (t * 1000) as i64 } else { t as i64 })
+                        .map(|t| {
+                            if t < 100_000_000_000 {
+                                (t * 1000) as i64
+                            } else {
+                                t as i64
+                            }
+                        })
                         .unwrap_or(now_ms - 1_000);
                     let best_name = if !is_placeholder_author_name(&prof.display_name, &clean_uid) {
                         prof.display_name.clone()
@@ -1086,7 +1100,13 @@ impl crate::session::Session {
 
             let ts_ms = prof
                 .last_action_time
-                .map(|t| if t < 100_000_000_000 { (t * 1000) as i64 } else { t as i64 })
+                .map(|t| {
+                    if t < 100_000_000_000 {
+                        (t * 1000) as i64
+                    } else {
+                        t as i64
+                    }
+                })
                 .unwrap_or(0);
             let date_str = if ts_ms > 0 {
                 format_vn_timestamp_ms(ts_ms)
@@ -1155,7 +1175,9 @@ struct RealtimeFeedStat {
     is_liked: Option<bool>,
 }
 
-fn load_realtime_like_comment_map(conn: &rusqlite::Connection) -> HashMap<String, RealtimeFeedStat> {
+fn load_realtime_like_comment_map(
+    conn: &rusqlite::Connection,
+) -> HashMap<String, RealtimeFeedStat> {
     let mut map = HashMap::new();
     let exists: bool = conn
         .query_row(
@@ -1170,9 +1192,9 @@ fn load_realtime_like_comment_map(conn: &rusqlite::Connection) -> HashMap<String
         return map;
     }
 
-    if let Ok(mut stmt) = conn.prepare(
-        "SELECT fid, tot, is_like, tot_cmt FROM table_feed_real_time_like_comment",
-    ) {
+    if let Ok(mut stmt) =
+        conn.prepare("SELECT fid, tot, is_like, tot_cmt FROM table_feed_real_time_like_comment")
+    {
         if let Ok(rows) = stmt.query_map([], |row| {
             let fid: String = row.get(0)?;
             let tot: i64 = row.get(1).unwrap_or(-1);
@@ -1559,7 +1581,7 @@ fn parse_feed_item_json(
 
 /// Nạp dữ liệu bài viết thật từ bảng `timeline_feed_1`, `user_feed` và hợp nhất số liệu real-time từ `table_feed_real_time_like_comment`
 pub fn load_real_timeline_from_sqlite(db_path: &str, target_uid: &str) -> Result<Vec<FeedItem>> {
-    let conn = rusqlite::Connection::open(db_path)?;
+    let conn = crate::store::open_configured_connection(db_path)?;
     let rt_stats = load_realtime_like_comment_map(&conn);
 
     let mut feeds = Vec::new();
