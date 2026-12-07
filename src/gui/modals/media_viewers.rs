@@ -133,7 +133,8 @@ impl crate::gui::ZaloGuiApp {
 
                 ui.add_space(6.0);
                 let body_max_h = (ui.available_height() - 8.0).max(120.0);
-                let q_lower = query.trim().to_ascii_lowercase();
+                let q_lower = query.trim().to_lowercase();
+                let q_folded = super::super::fold_vn_search(&q_lower);
 
                 if let Some(ref s) = sheets {
                     if let Some(sheet) = s.get(active_sheet) {
@@ -150,9 +151,9 @@ impl crate::gui::ZaloGuiApp {
                             .enumerate()
                             .filter(|(_, row)| {
                                 q_lower.is_empty()
-                                    || row
-                                        .iter()
-                                        .any(|c| c.to_ascii_lowercase().contains(&q_lower))
+                                    || row.iter().any(|c| {
+                                        super::super::matches_vn_query(c, &q_lower, &q_folded)
+                                    })
                             })
                             .collect();
 
@@ -946,7 +947,15 @@ impl crate::gui::ZaloGuiApp {
         if !photo.thumb_url.is_empty() {
             self.request_sticker_image(photo.tex_key, photo.thumb_url);
         }
-        viewer.hd_tex_key = self.request_hd_texture(&photo.full_url);
+        let new_hd = self.request_hd_texture(&photo.full_url);
+        if let Some(old_hd) = viewer.hd_tex_key.take() {
+            if new_hd.as_deref() != Some(old_hd.as_str()) {
+                self.sticker_textures.remove(&old_hd);
+                self.texture_lru.remove(&old_hd);
+                self.last_frame_textures.remove(&old_hd);
+            }
+        }
+        viewer.hd_tex_key = new_hd;
         self.prefetch_gallery_neighbours(viewer);
     }
 

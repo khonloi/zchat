@@ -221,7 +221,7 @@ pub struct StoredThread {
 pub const VANISH_TOMBSTONE_JSON: &str = r#"{"vanished":true}"#;
 
 /// Current SQLite schema version enforced by [`MessageStore::open`].
-pub const CURRENT_SCHEMA_VERSION: i64 = 4;
+pub const CURRENT_SCHEMA_VERSION: i64 = 5;
 
 const FALLBACK_ZALO_PC_SQLCIPHER_KEY: &str = "de039414865b856ea650d3305b1f387f";
 
@@ -263,7 +263,10 @@ pub fn open_configured_connection(path: &str) -> Result<Connection> {
     conn.execute_batch(
         "PRAGMA journal_mode = WAL;
          PRAGMA synchronous = NORMAL;
-         PRAGMA foreign_keys = ON;",
+         PRAGMA foreign_keys = ON;
+         PRAGMA cache_size = -16000;
+         PRAGMA temp_store = MEMORY;
+         PRAGMA mmap_size = 67108864;",
     )?;
     Ok(conn)
 }
@@ -341,6 +344,12 @@ impl MessageStore {
             let tx = conn.transaction()?;
             Self::migrate_to_v4(&tx)?;
             tx.pragma_update(None, "user_version", 4i64)?;
+            tx.commit()?;
+        }
+        if user_ver < 5 {
+            let tx = conn.transaction()?;
+            Self::migrate_to_v5(&tx)?;
+            tx.pragma_update(None, "user_version", 5i64)?;
             tx.commit()?;
         }
 
@@ -714,6 +723,26 @@ impl MessageStore {
                 VALUES (new.rowid, COALESCE(new.text, ''), COALESCE(new.sender_name, ''));
             END;
             INSERT INTO messages_fts(messages_fts) VALUES('rebuild');",
+        )?;
+        Ok(())
+    }
+
+    /// Version 5 schema migration: restrict `messages_fts_au` to real text/sender edits so
+    /// reaction/metadata updates never trigger trigram rebuilds, and add `last_ts` / `ts` indexes.
+    fn migrate_to_v5(conn: &Connection) -> Result<()> {
+        conn.execute_batch(
+            "DROP TRIGGER IF EXISTS messages_fts_au;
+             CREATE TRIGGER IF NOT EXISTS messages_fts_au
+             AFTER UPDATE OF text, sender_name ON messages
+             WHEN old.text IS NOT new.text OR old.sender_name IS NOT new.sender_name
+             BEGIN
+                 INSERT INTO messages_fts(messages_fts, rowid, text, sender_name)
+                 VALUES ('delete', old.rowid, COALESCE(old.text, ''), COALESCE(old.sender_name, ''));
+                 INSERT INTO messages_fts(rowid, text, sender_name)
+                 VALUES (new.rowid, COALESCE(new.text, ''), COALESCE(new.sender_name, ''));
+             END;
+             CREATE INDEX IF NOT EXISTS idx_threads_last_ts ON threads(last_ts DESC);
+             CREATE INDEX IF NOT EXISTS idx_messages_ts ON messages(ts DESC);",
         )?;
         Ok(())
     }
@@ -1555,7 +1584,11 @@ impl MessageStore {
         if query.is_pinned {
             sql.push_str(" AND INSTR(COALESCE(raw_json,''), '\"is_pinned\"') > 0");
         }
+        let mut fts_terms: Vec<String> = Vec::new();
         for ph in &query.phrases {
+            if ph.chars().count() >= 3 {
+                fts_terms.push(format!("text : \"{}\"", ph.replace('"', "\"\"")));
+            }
             sql.push_str(" AND LOWER(text) LIKE LOWER(?) ESCAPE '\\'");
             args.push(P::S(like(ph)));
         }
@@ -1564,8 +1597,17 @@ impl MessageStore {
             args.push(P::S(like(&format!("#{tag}"))));
         }
         for w in &query.words {
+            if w.chars().count() >= 3 {
+                fts_terms.push(format!("text : \"{}\"", w.replace('"', "\"\"")));
+            }
             sql.push_str(" AND LOWER(text) LIKE LOWER(?) ESCAPE '\\'");
             args.push(P::S(like(w)));
+        }
+        if !fts_terms.is_empty() {
+            sql.push_str(
+                " AND rowid IN (SELECT rowid FROM messages_fts WHERE messages_fts MATCH ?)",
+            );
+            args.push(P::S(fts_terms.join(" AND ")));
         }
         sql.push_str(" ORDER BY ts DESC LIMIT ?");
         args.push(P::I(limit as i64));
@@ -1662,41 +1704,53 @@ impl MessageStore {
         } else {
             msg.raw_json.as_str()
         };
-        let rows = conn.execute(
+        let mut insert_stmt = conn.prepare_cached(
             "INSERT OR IGNORE INTO messages (msg_id, thread_id, sender_id, sender_name, text, msg_type, ts, is_outgoing, raw_json)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-            params![
-                msg.msg_id,
-                msg.thread_id,
-                msg.sender_id,
-                msg.sender_name,
-                msg.text,
-                msg.msg_type,
-                msg.ts,
-                if msg.is_outgoing { 1 } else { 0 },
-                insert_raw_json,
-            ],
         )?;
+        let rows = insert_stmt.execute(params![
+            msg.msg_id,
+            msg.thread_id,
+            msg.sender_id,
+            msg.sender_name,
+            msg.text,
+            msg.msg_type,
+            msg.ts,
+            if msg.is_outgoing { 1 } else { 0 },
+            insert_raw_json,
+        ])?;
         let is_incoming_undo = !is_tombstone
             && (trimmed == "[Tin nhắn đã thu hồi]"
                 || msg.msg_type == "chat.undo"
                 || msg.msg_type == "undo");
         if rows == 0 {
             if is_tombstone {
-                conn.execute(
-                    "UPDATE messages SET raw_json = ?1, msg_type = ?2, text = ?4 WHERE msg_id = ?3",
-                    params![VANISH_TOMBSTONE_JSON, msg.msg_type, msg.msg_id, msg.text],
+                let mut stmt = conn.prepare_cached(
+                    "UPDATE messages SET raw_json = ?1, msg_type = ?2, text = ?4
+                     WHERE msg_id = ?3
+                       AND (COALESCE(raw_json, '') IS NOT ?1
+                            OR COALESCE(msg_type, '') IS NOT ?2
+                            OR COALESCE(text, '') IS NOT ?4)",
                 )?;
+                stmt.execute(params![
+                    VANISH_TOMBSTONE_JSON,
+                    msg.msg_type,
+                    msg.msg_id,
+                    msg.text
+                ])?;
             } else if is_incoming_undo {
-                conn.execute(
+                let mut out_stmt = conn.prepare_cached(
                     "UPDATE messages
                      SET text = '[Tin nhắn đã thu hồi]', msg_type = 'chat.undo', raw_json = '{}'
                      WHERE msg_id = ?1
                        AND is_outgoing = 1
-                       AND raw_json NOT LIKE '%\"vanished\":true%'",
-                    params![msg.msg_id],
+                       AND raw_json NOT LIKE '%\"vanished\":true%'
+                       AND (text IS NOT '[Tin nhắn đã thu hồi]'
+                            OR msg_type IS NOT 'chat.undo'
+                            OR raw_json IS NOT '{}')",
                 )?;
-                conn.execute(
+                out_stmt.execute(params![msg.msg_id])?;
+                let mut in_stmt = conn.prepare_cached(
                     "UPDATE messages
                      SET text = '[Đã thu hồi] ' || text
                      WHERE msg_id = ?1
@@ -1705,10 +1759,10 @@ impl MessageStore {
                        AND TRIM(text) != '[Tin nhắn đã thu hồi]'
                        AND TRIM(text) NOT LIKE '[Đã thu hồi]%'
                        AND raw_json NOT LIKE '%\"vanished\":true%'",
-                    params![msg.msg_id],
                 )?;
+                in_stmt.execute(params![msg.msg_id])?;
             } else if !msg.raw_json.is_empty() {
-                conn.execute(
+                let mut upd_stmt = conn.prepare_cached(
                     "UPDATE messages
                      SET raw_json = ?1,
                          msg_type = ?2,
@@ -1730,11 +1784,21 @@ impl MessageStore {
                              ELSE text
                          END
                      WHERE msg_id = ?3
-                       AND raw_json NOT LIKE '%\"vanished\":true%'",
-                    params![msg.raw_json, msg.msg_type, msg.msg_id, msg.text],
+                       AND raw_json NOT LIKE '%\"vanished\":true%'
+                       AND (
+                           COALESCE(raw_json, '') IS NOT ?1
+                           OR COALESCE(msg_type, '') IS NOT ?2
+                           OR (
+                               TRIM(?4) != ''
+                               AND text IS NOT ?4
+                               AND NOT (TRIM(text) LIKE '[Đã thu hồi]%' AND LENGTH(TRIM(text)) > 14)
+                               AND NOT (TRIM(?4) LIKE '[Đã thu hồi]%' AND LENGTH(TRIM(?4)) <= 14 AND TRIM(text) LIKE '[Đã thu hồi]%')
+                           )
+                       )",
                 )?;
+                upd_stmt.execute(params![msg.raw_json, msg.msg_type, msg.msg_id, msg.text])?;
             } else if trimmed.starts_with("[Đã thu hồi]") {
-                conn.execute(
+                let mut rec_stmt = conn.prepare_cached(
                     "UPDATE messages
                      SET text = CASE
                          WHEN LENGTH(TRIM(?2)) > 14 THEN ?2
@@ -1744,8 +1808,8 @@ impl MessageStore {
                      END
                      WHERE msg_id = ?1
                        AND raw_json NOT LIKE '%\"vanished\":true%'",
-                    params![msg.msg_id, msg.text],
                 )?;
+                rec_stmt.execute(params![msg.msg_id, msg.text])?;
             }
         }
         Ok(rows > 0)
@@ -1912,7 +1976,7 @@ impl MessageStore {
         } else {
             (-1, -1)
         };
-        conn.execute(
+        let mut stmt = conn.prepare_cached(
             "INSERT INTO threads (thread_id, name, is_group, last_ts, vanish_duration_sec, vanish_started_at_sec, last_read_msg_id, contact_name)
              VALUES (?1, ?2, ?3, ?4, CASE WHEN ?5 < 0 THEN 0 ELSE ?5 END, CASE WHEN ?6 < 0 THEN 0 ELSE ?6 END, ?7, ?8)
              ON CONFLICT(thread_id) DO UPDATE SET
@@ -1965,17 +2029,17 @@ impl MessageStore {
                      THEN excluded.last_read_msg_id
                      ELSE threads.last_read_msg_id
                  END",
-            params![
-                t.thread_id,
-                t.name,
-                if t.is_group { 1 } else { 0 },
-                t.last_ts,
-                vanish_dur,
-                vanish_start,
-                t.last_read_msg_id,
-                if contact_name { 1i64 } else { 0i64 },
-            ],
         )?;
+        stmt.execute(params![
+            t.thread_id,
+            t.name,
+            if t.is_group { 1 } else { 0 },
+            t.last_ts,
+            vanish_dur,
+            vanish_start,
+            t.last_read_msg_id,
+            if contact_name { 1i64 } else { 0i64 },
+        ])?;
         if vanish_from_user {
             Self::upsert_thread_vanish_conn(
                 conn,
@@ -2019,18 +2083,16 @@ impl MessageStore {
             return Ok(());
         }
         if duration_sec > 0 {
-            conn.execute(
+            let mut stmt = conn.prepare_cached(
                 "INSERT INTO thread_vanish (thread_id, duration_sec, started_at_sec)
                  VALUES (?1, ?2, ?3)
                  ON CONFLICT(thread_id) DO UPDATE SET duration_sec = excluded.duration_sec,
                      started_at_sec = excluded.started_at_sec",
-                params![thread_id, duration_sec, started_at_sec],
             )?;
+            stmt.execute(params![thread_id, duration_sec, started_at_sec])?;
         } else {
-            conn.execute(
-                "DELETE FROM thread_vanish WHERE thread_id = ?1",
-                params![thread_id],
-            )?;
+            let mut stmt = conn.prepare_cached("DELETE FROM thread_vanish WHERE thread_id = ?1")?;
+            stmt.execute(params![thread_id])?;
         }
         Ok(())
     }
@@ -2045,6 +2107,44 @@ impl MessageStore {
             )
             .ok()
             .filter(|(d, _)| *d > 0)
+    }
+
+    /// Return earliest pending scheduled message timestamp, or `None` when none are queued.
+    pub fn next_due_scheduled_ts(&self) -> Option<i64> {
+        self.conn
+            .query_row(
+                "SELECT MIN(deliver_at) FROM scheduled_messages WHERE status = 'pending'",
+                [],
+                |r| r.get::<_, Option<i64>>(0),
+            )
+            .ok()
+            .flatten()
+    }
+
+    /// Return earliest due timestamp across pending reminders and due saved notes.
+    pub fn next_due_reminder_or_saved_ts(&self) -> Option<i64> {
+        let r_min: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT MIN(due_at) FROM message_reminders WHERE due_at > 0",
+                [],
+                |r| r.get(0),
+            )
+            .ok()
+            .flatten();
+        let s_min: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT MIN(due_at) FROM saved_items WHERE due_at > 0",
+                [],
+                |r| r.get(0),
+            )
+            .ok()
+            .flatten();
+        match (r_min, s_min) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
     }
     /// Id of the oldest stored server message in a thread, where a history sync resumes from.
     /// Local ids (`out_*`, `{thread}_{ts}`) and `"0"` are skipped: the server rejects them as cursors.
@@ -2233,6 +2333,28 @@ impl MessageStore {
         }
     }
 
+    /// Load all vanish rules in one query for bulk hydration without N+1 lookups.
+    fn load_all_thread_vanish(&self) -> std::collections::HashMap<String, (i64, i64)> {
+        let mut out = std::collections::HashMap::new();
+        let Ok(mut stmt) = self
+            .conn
+            .prepare("SELECT thread_id, duration_sec, started_at_sec FROM thread_vanish")
+        else {
+            return out;
+        };
+        if let Ok(rows) = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                (r.get::<_, i64>(1)?, r.get::<_, i64>(2)?),
+            ))
+        }) {
+            for (tid, pair) in rows.flatten() {
+                out.insert(tid, pair);
+            }
+        }
+        out
+    }
+
     /// Hydrate `threads` with persisted threads and message history from SQLite.
     /// Returns the total number of messages loaded into `threads`.
     pub fn hydrate_threads(
@@ -2242,46 +2364,35 @@ impl MessageStore {
     ) -> Result<usize> {
         crate::chat::deduplicate_threads(threads, None);
 
+        // Wrap both metadata/vanish reads and PK lookups in one read/write transaction to avoid
+        // repeating Windows WAL lock acquire/release overhead per thread.
+        let tx = self.conn.unchecked_transaction()?;
         let stored_threads = self.all_threads_with_contact_flag().unwrap_or_default();
+        let vanish_map = self.load_all_thread_vanish();
+
+        let mut thread_idx_by_id: std::collections::HashMap<String, usize> =
+            std::collections::HashMap::with_capacity(threads.len() + stored_threads.len());
+        let mut cloud_live_id: Option<String> = None;
+        for (idx, t) in threads.iter().enumerate() {
+            thread_idx_by_id.insert(t.id.clone(), idx);
+            if cloud_live_id.is_none() && !t.is_group && t.name.contains("Cloud của tôi") {
+                cloud_live_id = Some(t.id.clone());
+            }
+        }
+
         for (st, st_contact_name) in stored_threads {
             if st.thread_id.is_empty() || st.thread_id == "0" {
                 continue;
             }
-            if let Some(existing) = threads.iter_mut().find(|t| t.id == st.thread_id) {
-                if !st.name.trim().is_empty() {
-                    if st_contact_name {
-                        crate::chat::adopt_thread_name(existing, st.name.clone(), true);
-                    } else if !existing.presentation.contact_name
-                        && !crate::chat::is_placeholder_thread_name(&st.name, &st.thread_id)
-                        && (existing.name.trim().is_empty()
-                            || crate::chat::is_placeholder_thread_name(
-                                &existing.name,
-                                &existing.id,
-                            )
-                            || crate::chat::is_generic_thread_name(&existing.name))
-                    {
-                        existing.name = st.name.clone();
-                    }
-                }
-                existing.is_group = existing.is_group || st.is_group;
-                apply_stored_vanish(existing, &st, self);
-                // Khôi phục read-point đã lưu (#119, #565): chỉ tiến, không lùi.
-                // SQLite có thể giữ 100 trong khi RAM đã 200 (đọc tiếp sau hydrate):
-                // gán thẳng sẽ đếm lại tin 150 thành unread.
-                merge_stored_read_point(&mut existing.unread, &st.last_read_msg_id);
-            } else if !st.is_group
-                && st.name.contains("Cloud của tôi")
-                && threads
-                    .iter()
-                    .any(|t| !t.is_group && t.name.contains("Cloud của tôi"))
+            let fallback_vanish = vanish_map.get(&st.thread_id).copied();
+            if let Some(&idx) = thread_idx_by_id.get(&st.thread_id) {
+                let existing = &mut threads[idx];
+                merge_stored_thread_meta(existing, &st, st_contact_name, fallback_vanish);
+            } else if !st.is_group && st.name.contains("Cloud của tôi") && cloud_live_id.is_some()
             {
                 // Migrate stale session-scoped `send2me_id` ("Cloud của tôi") in SQLite to the active session's `id`.
                 // Normal contacts/groups must NEVER be merged by display name alone (#63).
-                if let Some(live_id) = threads
-                    .iter()
-                    .find(|t| !t.is_group && t.name.contains("Cloud của tôi"))
-                    .map(|t| t.id.clone())
-                {
+                if let Some(live_id) = cloud_live_id.as_ref() {
                     let _ = self.conn.execute(
                         "UPDATE messages SET thread_id = ?1 WHERE thread_id = ?2",
                         params![live_id, st.thread_id],
@@ -2298,6 +2409,8 @@ impl MessageStore {
                 }
                 let is_placeholder =
                     crate::chat::is_placeholder_thread_name(&st.name, &st.thread_id);
+                let new_idx = threads.len();
+                thread_idx_by_id.insert(st.thread_id.clone(), new_idx);
                 threads.push(Thread {
                     presentation: crate::chat::SidebarPresentation {
                         contact_name: st_contact_name,
@@ -2319,16 +2432,12 @@ impl MessageStore {
                     avatar: None,
                     is_group: st.is_group,
                     messages: Vec::new(),
-                    vanish: vanish_from_stored(&st, self),
+                    vanish: resolve_stored_vanish(&st, fallback_vanish),
                 });
             }
         }
 
-        // Primary-key lookups for the messages actually in memory. This used to load every
-        // (msg_id, thread_id) row in the database into a HashMap on each call. One transaction
-        // around them: in autocommit every SELECT takes and drops the file lock, ~50 µs on
-        // Windows, which made 62k lookups cost 3 s.
-        let tx = self.conn.unchecked_transaction()?;
+        // Primary-key lookups for the messages actually in memory.
         let mut owner_of = self
             .conn
             .prepare("SELECT thread_id FROM messages WHERE msg_id = ?1")?;
@@ -2355,21 +2464,12 @@ impl MessageStore {
     /// Returns an error if SQLite queries or the read transaction fail.
     pub fn hydrate_single_thread(&self, thread: &mut Thread, limit: usize) -> Result<usize> {
         if let Some((st, st_contact_name)) = self.thread_with_contact_flag(&thread.id)? {
-            if !st.name.trim().is_empty() {
-                if st_contact_name {
-                    crate::chat::adopt_thread_name(thread, st.name.clone(), true);
-                } else if !thread.presentation.contact_name
-                    && !crate::chat::is_placeholder_thread_name(&st.name, &st.thread_id)
-                    && (thread.name.trim().is_empty()
-                        || crate::chat::is_placeholder_thread_name(&thread.name, &thread.id)
-                        || crate::chat::is_generic_thread_name(&thread.name))
-                {
-                    thread.name = st.name.clone();
-                }
-            }
-            thread.is_group = thread.is_group || st.is_group;
-            apply_stored_vanish(thread, &st, self);
-            merge_stored_read_point(&mut thread.unread, &st.last_read_msg_id);
+            let fallback_vanish = if st.vanish_duration_sec > 0 {
+                None
+            } else {
+                self.load_thread_vanish(&st.thread_id)
+            };
+            merge_stored_thread_meta(thread, &st, st_contact_name, fallback_vanish);
         }
 
         let tx = self.conn.unchecked_transaction()?;
@@ -2434,12 +2534,15 @@ impl MessageStore {
             let mut media_group: Option<crate::chat::MediaGroupLayout> = None;
             let mut media_size: Option<[u32; 2]> = None;
             if !sm.raw_json.is_empty() {
-                // Expiry tombstone (`{"vanished":true}`): authoritative —
-                // keep the tombstone text, restore NO metadata, and never
-                // let stored links resurrect expired content (#1908).
-                let is_tombstone = sm.raw_json.trim() == VANISH_TOMBSTONE_JSON
-                    || serde_json::from_str::<serde_json::Value>(&sm.raw_json)
-                        .ok()
+                let raw_trimmed = sm.raw_json.trim();
+                let parsed_val = if raw_trimmed == VANISH_TOMBSTONE_JSON {
+                    None
+                } else {
+                    serde_json::from_str::<serde_json::Value>(&sm.raw_json).ok()
+                };
+                let is_tombstone = raw_trimmed == VANISH_TOMBSTONE_JSON
+                    || parsed_val
+                        .as_ref()
                         .and_then(|v| v.get("vanished").and_then(|b| b.as_bool()))
                         .unwrap_or(false);
                 if is_tombstone {
@@ -2489,7 +2592,7 @@ impl MessageStore {
                     }
                     continue;
                 }
-                if let Ok(val) = serde_json::from_str::<serde_json::Value>(&sm.raw_json) {
+                if let Some(val) = parsed_val {
                     sticker_id = val
                         .get("stickerId")
                         .or_else(|| val.get("id"))
@@ -2889,11 +2992,9 @@ impl From<&ChatMessage> for StoredMessage {
     }
 }
 
-/// Dựng `VanishSetting` từ hàng `threads` (ưu tiên), fallback bảng phụ `thread_vanish`.
-/// `None` = tắt.
-fn vanish_from_stored(
+fn resolve_stored_vanish(
     st: &StoredThread,
-    store: &MessageStore,
+    fallback_vanish: Option<(i64, i64)>,
 ) -> Option<crate::chat::VanishSetting> {
     if st.vanish_duration_sec > 0 {
         return Some(crate::chat::VanishSetting {
@@ -2901,22 +3002,37 @@ fn vanish_from_stored(
             started_at_sec: st.vanish_started_at_sec,
         });
     }
-    store
-        .load_thread_vanish(&st.thread_id)
-        .map(
-            |(duration_sec, started_at_sec)| crate::chat::VanishSetting {
-                duration_sec,
-                started_at_sec,
-            },
-        )
+    fallback_vanish.map(
+        |(duration_sec, started_at_sec)| crate::chat::VanishSetting {
+            duration_sec,
+            started_at_sec,
+        },
+    )
 }
 
-/// Áp cấu hình vanish đã lưu vào thread có sẵn (không đè vanish đang bật trong RAM).
-fn apply_stored_vanish(thread: &mut Thread, st: &StoredThread, store: &MessageStore) {
-    if thread.vanish.as_ref().is_some_and(|v| v.enabled()) {
-        return;
+fn merge_stored_thread_meta(
+    thread: &mut Thread,
+    st: &StoredThread,
+    st_contact_name: bool,
+    fallback_vanish: Option<(i64, i64)>,
+) {
+    if !st.name.trim().is_empty() {
+        if st_contact_name {
+            crate::chat::adopt_thread_name(thread, st.name.clone(), true);
+        } else if !thread.presentation.contact_name
+            && !crate::chat::is_placeholder_thread_name(&st.name, &st.thread_id)
+            && (thread.name.trim().is_empty()
+                || crate::chat::is_placeholder_thread_name(&thread.name, &thread.id)
+                || crate::chat::is_generic_thread_name(&thread.name))
+        {
+            thread.name = st.name.clone();
+        }
     }
-    thread.vanish = vanish_from_stored(st, store);
+    thread.is_group = thread.is_group || st.is_group;
+    if !thread.vanish.as_ref().is_some_and(|v| v.enabled()) {
+        thread.vanish = resolve_stored_vanish(st, fallback_vanish);
+    }
+    merge_stored_read_point(&mut thread.unread, &st.last_read_msg_id);
 }
 
 /// Merge a stored read-point into RAM without moving the cursor backward

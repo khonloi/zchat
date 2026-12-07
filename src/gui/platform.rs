@@ -93,11 +93,14 @@ pub(super) mod win32_frameless {
     const GWL_EXSTYLE: i32 = -20;
 
     const WM_SIZE: u32 = 0x0005;
+    const WM_ERASEBKGND: u32 = 0x0014;
     const WM_STYLECHANGING: u32 = 0x007C;
     const WM_NCDESTROY: u32 = 0x0082;
     const WM_NCCALCSIZE: u32 = 0x0083;
     const WM_NCHITTEST: u32 = 0x0084;
     const WM_NCPAINT: u32 = 0x0085;
+    const WM_NCACTIVATE: u32 = 0x0086;
+    const WM_DWMCOMPOSITIONCHANGED: u32 = 0x031E;
 
     const SIZE_RESTORED: usize = 0;
     const SIZE_MAXIMIZED: usize = 2;
@@ -365,6 +368,25 @@ pub(super) mod win32_frameless {
                 }
                 WM_NCPAINT => {
                     return 0;
+                }
+                WM_NCACTIVATE => {
+                    // Prevent DefWindowProcW from painting legacy Aero Basic titlebar
+                    // during Snipping Tool / overlay composition transitions.
+                    return 1;
+                }
+                WM_ERASEBKGND => {
+                    return 1;
+                }
+                WM_DWMCOMPOSITIONCHANGED => {
+                    let margins = DwmMargins {
+                        cx_left_width: 1,
+                        cx_right_width: 0,
+                        cy_top_height: 0,
+                        cy_bottom_height: 0,
+                    };
+                    // SAFETY: `hwnd` is a valid top-level window handle; re-asserting 1px DWM
+                    // frame inset keeps composition active after DWM resets (e.g. Snipping Tool).
+                    let _ = unsafe { DwmExtendFrameIntoClientArea(hwnd, &margins) };
                 }
                 WM_NCHITTEST => {
                     // SAFETY: `hwnd` is a valid Win32 window for this procedure.

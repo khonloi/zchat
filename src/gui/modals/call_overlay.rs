@@ -1315,7 +1315,8 @@ impl crate::gui::ZaloGuiApp {
                             );
                             ui.add_space(4.0);
 
-                            let q_fold = call.invite_search_query.trim().to_lowercase();
+                            let q_low = call.invite_search_query.trim().to_lowercase();
+                            let q_fold = super::super::fold_vn_search(&q_low);
                             let active_names: Vec<String> =
                                 group_remotes.iter().map(|(n, _)| n.clone()).collect();
                             let members_list = self
@@ -1335,8 +1336,10 @@ impl crate::gui::ZaloGuiApp {
                                         {
                                             continue;
                                         }
-                                        if !q_fold.is_empty()
-                                            && !m.name.to_lowercase().contains(&q_fold)
+                                        if !q_low.is_empty()
+                                            && !super::super::matches_vn_query(
+                                                &m.name, &q_low, &q_fold,
+                                            )
                                         {
                                             continue;
                                         }

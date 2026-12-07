@@ -355,14 +355,30 @@ impl crate::gui::ZaloGuiApp {
                                 ui.set_width(ui.available_width());
                                 match self.contacts_sub_tab {
                                     ContactsSubTab::Friends | ContactsSubTab::Groups => {
+                                        let sort_desc = ui.ctx().data(|d| {
+                                            d.get_temp::<bool>(Id::new("contacts_sort_desc"))
+                                                .unwrap_or(false)
+                                        });
+                                        let status_filter = ui.ctx().data(|d| {
+                                            d.get_temp::<u8>(Id::new("contacts_status_filter"))
+                                                .unwrap_or(0)
+                                        });
                                         let want_group =
                                             self.contacts_sub_tab == ContactsSubTab::Groups;
                                         let mut items: Vec<(String, String, Option<String>, bool)> =
                                             self.threads
                                                 .iter()
                                                 .filter(|t| {
+                                                    let has_recent = !t.messages.is_empty()
+                                                        || !t.preview.trim().is_empty();
+                                                    let pass_status = match status_filter {
+                                                        1 => has_recent,
+                                                        2 => !has_recent,
+                                                        _ => true,
+                                                    };
                                                     t.is_group == want_group
                                                         && !t.name.contains("Cloud của tôi")
+                                                        && pass_status
                                                         && matches_vn_query(
                                                             &t.name, &q_low, &q_fold,
                                                         )
@@ -377,7 +393,13 @@ impl crate::gui::ZaloGuiApp {
                                                 })
                                                 .collect();
                                         items.sort_by(|a, b| {
-                                            fold_vn_search(&a.1).cmp(&fold_vn_search(&b.1))
+                                            let ord =
+                                                fold_vn_search(&a.1).cmp(&fold_vn_search(&b.1));
+                                            if sort_desc {
+                                                ord.reverse()
+                                            } else {
+                                                ord
+                                            }
                                         });
 
                                         ui.label(
@@ -402,7 +424,8 @@ impl crate::gui::ZaloGuiApp {
                                                 // Filter Toolbar Row (`🔍 Tìm bạn...` | `Tên (A-Z) ▾` | `Tất cả ▾`)
                                                 ui.horizontal(|ui| {
                                                     ui.spacing_mut().item_spacing.x = 10.0;
-                                                    let fb_w = 270.0_f32;
+                                                    let fb_w = (ui.available_width() - 272.0)
+                                                        .clamp(140.0, 270.0);
                                                     let _ = search_input(
                                                         ui,
                                                         &mut self.contacts_search_query,
@@ -415,7 +438,7 @@ impl crate::gui::ZaloGuiApp {
                                                             height: 32.0,
                                                             hint: if want_group {
                                                                 "Tìm nhóm..."
-                                                            } else {
+                                                             } else {
                                                                 "Tìm bạn..."
                                                             },
                                                             tooltip: None,
@@ -426,28 +449,117 @@ impl crate::gui::ZaloGuiApp {
                                                         },
                                                     );
 
-                                                    for pill_txt in [
-                                                        format!(
-                                                            "Tên (A-Z)  {}",
-                                                            lucide::CHEVRON_DOWN
-                                                        ),
-                                                        format!(
-                                                            "{}  Tất cả  {}",
-                                                            lucide::SLIDERS,
-                                                            lucide::CHEVRON_DOWN
-                                                        ),
-                                                    ] {
-                                                        let btn = egui::Button::new(
-                                                            RichText::new(pill_txt)
-                                                                .size(12.2)
-                                                                .color(pal.text_primary),
-                                                        )
-                                                        .fill(pal.bg_input)
-                                                        .stroke(Stroke::new(1.0_f32, pal.border))
-                                                        .rounding(Rounding::same(RADIUS_MD))
-                                                        .min_size(Vec2::new(126.0, 32.0));
-                                                        let _ = ui.add(btn);
+                                                    let sort_label = if sort_desc {
+                                                        format!("Tên (Z-A)  {}", lucide::CHEVRON_DOWN)
+                                                    } else {
+                                                        format!("Tên (A-Z)  {}", lucide::CHEVRON_DOWN)
+                                                    };
+                                                    let sort_btn = egui::Button::new(
+                                                        RichText::new(sort_label)
+                                                            .size(12.2)
+                                                            .color(pal.text_primary),
+                                                    )
+                                                    .fill(pal.bg_input)
+                                                    .stroke(Stroke::new(1.0_f32, pal.border))
+                                                    .rounding(Rounding::same(RADIUS_MD))
+                                                    .min_size(Vec2::new(118.0, 32.0));
+                                                    let sort_resp = ui.add(sort_btn);
+                                                    let sort_popup_id =
+                                                        Id::new("contacts_sort_popup");
+                                                    if sort_resp.clicked() {
+                                                        ui.memory_mut(|m| {
+                                                            m.toggle_popup(sort_popup_id);
+                                                        });
                                                     }
+                                                    egui::popup_below_widget(
+                                                        ui,
+                                                        sort_popup_id,
+                                                        &sort_resp,
+                                                        egui::PopupCloseBehavior::CloseOnClick,
+                                                        |ui| {
+                                                            ui.set_min_width(140.0);
+                                                            for (desc, lbl) in [
+                                                                (false, "Tên (A → Z)"),
+                                                                (true, "Tên (Z → A)"),
+                                                            ] {
+                                                                if ui
+                                                                    .selectable_label(
+                                                                        sort_desc == desc,
+                                                                        lbl,
+                                                                    )
+                                                                    .clicked()
+                                                                {
+                                                                    ui.ctx().data_mut(|d| {
+                                                                        d.insert_temp(
+                                                                            Id::new(
+                                                                                "contacts_sort_desc",
+                                                                            ),
+                                                                            desc,
+                                                                        );
+                                                                    });
+                                                                }
+                                                            }
+                                                        },
+                                                    );
+
+                                                    let status_lbl = match status_filter {
+                                                        1 => "Có tin nhắn gần đây",
+                                                        2 => "Chưa có tin nhắn",
+                                                        _ => "Tất cả",
+                                                    };
+                                                    let filter_btn = egui::Button::new(
+                                                        RichText::new(format!(
+                                                            "{}  {}  {}",
+                                                            lucide::SLIDERS,
+                                                            status_lbl,
+                                                            lucide::CHEVRON_DOWN
+                                                        ))
+                                                        .size(12.2)
+                                                        .color(pal.text_primary),
+                                                    )
+                                                    .fill(pal.bg_input)
+                                                    .stroke(Stroke::new(1.0_f32, pal.border))
+                                                    .rounding(Rounding::same(RADIUS_MD))
+                                                    .min_size(Vec2::new(124.0, 32.0));
+                                                    let filter_resp = ui.add(filter_btn);
+                                                    let filter_popup_id =
+                                                        Id::new("contacts_status_popup");
+                                                    if filter_resp.clicked() {
+                                                        ui.memory_mut(|m| {
+                                                            m.toggle_popup(filter_popup_id);
+                                                        });
+                                                    }
+                                                    egui::popup_below_widget(
+                                                        ui,
+                                                        filter_popup_id,
+                                                        &filter_resp,
+                                                        egui::PopupCloseBehavior::CloseOnClick,
+                                                        |ui| {
+                                                            ui.set_min_width(180.0);
+                                                            for (val, lbl) in [
+                                                                (0u8, "Tất cả"),
+                                                                (1u8, "Có tin nhắn gần đây"),
+                                                                (2u8, "Chưa có tin nhắn"),
+                                                            ] {
+                                                                if ui
+                                                                    .selectable_label(
+                                                                        status_filter == val,
+                                                                        lbl,
+                                                                    )
+                                                                    .clicked()
+                                                                {
+                                                                    ui.ctx().data_mut(|d| {
+                                                                        d.insert_temp(
+                                                                            Id::new(
+                                                                                "contacts_status_filter",
+                                                                            ),
+                                                                            val,
+                                                                        );
+                                                                    });
+                                                                }
+                                                            }
+                                                        },
+                                                    );
                                                 });
 
                                                 ui.add_space(10.0);
@@ -929,16 +1041,13 @@ impl crate::gui::ZaloGuiApp {
                     ui.set_width(col_w - 36.0);
                     if !prof.cover_url.is_empty() && !prof.cover_url.ends_with("/default") {
                         let ckey = format!("cov_{}", crate::crypto::md5_hex(&prof.cover_url));
-                        if !self.sticker_textures.contains_key(&ckey)
-                            && self.loading_stickers.insert(ckey.clone())
-                        {
-                            if let Some(tx) = WORKER_TX.get() {
-                                let _ = tx.send(WorkerCmd::FetchStickerImage {
-                                    key: ckey.clone(),
-                                    url: prof.cover_url.clone(),
-                                });
-                            }
-                        }
+                        crate::gui::queue_sticker_fetch(
+                            &self.sticker_textures,
+                            &mut self.loading_stickers,
+                            &self.failed_stickers,
+                            ckey.clone(),
+                            prof.cover_url.clone(),
+                        );
                         if let Some(tex) = self.sticker_textures.get(&ckey) {
                             crate::gui::mark_texture_used(&ckey);
                             let w = ui.available_width().max(120.0);
@@ -1236,16 +1345,13 @@ impl crate::gui::ZaloGuiApp {
                         if media_cnt == 1 {
                             let m = &item.media_list[0];
                             let mkey = format!("fmed_{}", crate::crypto::md5_hex(&m.thumbnail));
-                            if !self.sticker_textures.contains_key(&mkey)
-                                && self.loading_stickers.insert(mkey.clone())
-                            {
-                                if let Some(tx) = WORKER_TX.get() {
-                                    let _ = tx.send(WorkerCmd::FetchStickerImage {
-                                        key: mkey.clone(),
-                                        url: m.thumbnail.clone(),
-                                    });
-                                }
-                            }
+                            crate::gui::queue_sticker_fetch(
+                                &self.sticker_textures,
+                                &mut self.loading_stickers,
+                                &self.failed_stickers,
+                                mkey.clone(),
+                                m.thumbnail.clone(),
+                            );
                             let tex_size = self
                                 .sticker_textures
                                 .get(&mkey)
@@ -1342,16 +1448,13 @@ impl crate::gui::ZaloGuiApp {
                                                 "fmed_{}",
                                                 crate::crypto::md5_hex(&m.thumbnail)
                                             );
-                                            if !self.sticker_textures.contains_key(&mkey)
-                                                && self.loading_stickers.insert(mkey.clone())
-                                            {
-                                                if let Some(tx) = WORKER_TX.get() {
-                                                    let _ = tx.send(WorkerCmd::FetchStickerImage {
-                                                        key: mkey.clone(),
-                                                        url: m.thumbnail.clone(),
-                                                    });
-                                                }
-                                            }
+                                            crate::gui::queue_sticker_fetch(
+                                                &self.sticker_textures,
+                                                &mut self.loading_stickers,
+                                                &self.failed_stickers,
+                                                mkey.clone(),
+                                                m.thumbnail.clone(),
+                                            );
                                             let tile_size = Vec2::new(cell_w, cell_h);
                                             let resp = if let Some(tex) = self
                                                 .sticker_textures
@@ -1592,16 +1695,13 @@ impl crate::gui::ZaloGuiApp {
                 ui.horizontal_wrapped(|ui| {
                     for item in &avatars_snap {
                         let tkey = format!("fava_{}", crate::crypto::md5_hex(&item.thumbnail));
-                        if !self.sticker_textures.contains_key(&tkey)
-                            && self.loading_stickers.insert(tkey.clone())
-                        {
-                            if let Some(tx) = WORKER_TX.get() {
-                                let _ = tx.send(WorkerCmd::FetchStickerImage {
-                                    key: tkey.clone(),
-                                    url: item.thumbnail.clone(),
-                                });
-                            }
-                        }
+                        crate::gui::queue_sticker_fetch(
+                            &self.sticker_textures,
+                            &mut self.loading_stickers,
+                            &self.failed_stickers,
+                            tkey.clone(),
+                            item.thumbnail.clone(),
+                        );
                         let resp = if let Some(tex) = self
                             .sticker_textures
                             .get(&tkey)

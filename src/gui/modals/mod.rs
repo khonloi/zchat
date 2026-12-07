@@ -1027,7 +1027,7 @@ impl crate::gui::ZaloGuiApp {
                 let avt_tex = popup
                     .avatar_url
                     .as_ref()
-                    .map(|u| crate::gui::thumb_cache_key(u))
+                    .map(|u| super::theme::avatar_cache_key(u))
                     .and_then(|k| self.sticker_textures.get(&k).cloned());
                 let logo_tex = self.app_logo_texture.clone();
                 let mut draft_local = popup.reply_draft.clone();
@@ -3499,6 +3499,7 @@ impl crate::gui::ZaloGuiApp {
             // Lưu note pending và snapshot tài khoản hiện tại trước khi xóa session gốc (#80, #130)
             // để màn hình đăng nhập có thể đăng nhập lại 1-click mà không cần quét lại QR.
             self.flush_group_note_pending();
+            self.flush_dirty_threads_now(true);
             if !self.user_uin.is_empty() {
                 let _ = crate::account_manager::save_current_account_snapshot(&self.user_uin);
             }

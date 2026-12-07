@@ -552,3 +552,22 @@ fn system_font_definitions_load_bundled_fallback_and_lucide() {
         }
     }
 }
+
+#[test]
+fn system_font_definitions_skip_duplicate_vietnamese_and_ubuntu_light() {
+    for choice in ["system", "default", "bundled"] {
+        let defs = build_font_definitions(choice, false);
+        assert!(
+            !defs.font_data.contains_key("Ubuntu-Light"),
+            "Ubuntu-Light should not be bundled when eframe defaults are excluded ({choice})"
+        );
+        if defs.font_data.contains_key("selected_font") {
+            assert!(
+                !defs.font_data.contains_key("vietnamese_font"),
+                "duplicate vietnamese_font should be skipped when selected_font covers Vietnamese"
+            );
+        }
+        let ctx = egui::Context::default();
+        ctx.set_fonts(defs);
+    }
+}

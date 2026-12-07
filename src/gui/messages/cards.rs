@@ -205,12 +205,12 @@ pub(in crate::gui) fn render_oa_rich_card(
     let primary_url = resolve_oa_card_primary_url(card);
     if card.needs_zinstant_hydrate() {
         if let Some(z_url) = card.zinstant_html_url.as_deref() {
-            crate::gui::queue_zinstant_fetch(
+            crate::gui::queue_zinstant_fetch_ref(
                 loading_stickers,
                 failed_stickers,
-                msg.id.clone(),
-                z_url.to_string(),
-                card.clone(),
+                &msg.id,
+                z_url,
+                card,
             );
         }
     }

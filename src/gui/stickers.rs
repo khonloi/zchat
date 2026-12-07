@@ -14,7 +14,7 @@ pub(super) enum StickerTab {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum ThreadFilter {
+pub(crate) enum ThreadFilter {
     All,
     Direct,
     Groups,
@@ -134,7 +134,7 @@ pub(super) fn get_ami_fat_cat_gif(
 }
 
 pub(super) const FEATURED_PACK_TABS: &[(u64, &str)] = &[
-    (AMI_FAT_CAT_CATE_ID, "🐱 Mèo Ami Bụng Bự (GIF)"),
+    (AMI_FAT_CAT_CATE_ID, "Mèo Ami Bụng Bự (GIF)"),
     (61900, "Zapy Dô Tri"),
     (12815, "Bé Hai"),
     (12748, "Cò Lõ Đi Làm"),
@@ -1311,11 +1311,12 @@ impl ZaloGuiApp {
         egui::Frame::none()
             .fill(pal.bg_sidebar)
             .stroke(Stroke::new(1.0_f32, pal.border))
-            .inner_margin(Margin::symmetric(14.0, 8.0))
+            .inner_margin(Margin::symmetric(14.0, 12.0))
             .show(ui, |ui| {
                 ui.set_height(animated_h);
 
                 ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
                     let store_count_lbl = if !self.sticker_store_packs.is_empty() {
                         format!("{} Kho Nhãn Dán ({})", lucide::STORE, self.sticker_store_packs.len())
                     } else {
@@ -1359,7 +1360,7 @@ impl ZaloGuiApp {
                     }
                 });
 
-                ui.add_space(3.0);
+                ui.add_space(8.0);
 
                 // 1b. Pinned / Featured Pack Strip (10+ packs + any pack opened from the Store)
                 egui::ScrollArea::horizontal()
@@ -1413,7 +1414,7 @@ impl ZaloGuiApp {
                         });
                     });
 
-                ui.add_space(4.0);
+                ui.add_space(8.0);
 
                 match self.sticker_tab {
                     StickerTab::Store => {
@@ -1502,18 +1503,20 @@ impl ZaloGuiApp {
                                 ui.horizontal_wrapped(|ui| {
                                     ui.spacing_mut().item_spacing = Vec2::new(8.0, 8.0);
                                     for pack in &packs_snapshot {
-                                        let icon_key = format!("pack_ic_{}", pack.id);
-                                        if !pack.icon_url.is_empty() {
-                                            self.request_sticker_image(
-                                                icon_key.clone(),
-                                                pack.icon_url.clone(),
-                                            );
-                                        }
-
                                         let (card_rect, card_resp) = ui.allocate_exact_size(
                                             Vec2::new(195.0, 56.0),
                                             Sense::click(),
                                         );
+                                        if ui.is_rect_visible(card_rect) {
+                                            let icon_key = format!("pack_ic_{}", pack.id);
+                                            if !pack.icon_url.is_empty() {
+                                                self.request_sticker_image(
+                                                    icon_key.clone(),
+                                                    pack.icon_url.clone(),
+                                                );
+                                            }
+                                        }
+                                        let icon_key = format!("pack_ic_{}", pack.id);
                                         let card_bg = if card_resp.hovered() {
                                             pal.bg_hover
                                         } else {
@@ -1800,13 +1803,14 @@ impl ZaloGuiApp {
                 ui.horizontal_wrapped(|ui| {
                     for item in items {
                         let key = format!("stk_{}_{}", item.cate_id, item.sticker_id);
-                        let url =
-                            crate::endpoints::sticker_thumb_url(item.cate_id, item.sticker_id);
-
-                        self.request_sticker_image(key.clone(), url);
-
                         let (cell_rect, cell_resp) =
                             ui.allocate_exact_size(Vec2::new(68.0, 68.0), Sense::click());
+                        if !ui.is_rect_visible(cell_rect) {
+                            continue;
+                        }
+                        let url =
+                            crate::endpoints::sticker_thumb_url(item.cate_id, item.sticker_id);
+                        self.request_sticker_image(key.clone(), url);
                         if cell_resp.hovered() {
                             ui.painter().rect_filled(
                                 cell_rect,

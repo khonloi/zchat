@@ -2,7 +2,7 @@
 use sha2::{Digest, Sha256};
 use std::io::Write;
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::HashMap,
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicU64, Ordering},
@@ -319,36 +319,72 @@ impl PrivateMediaCache {
         Ok(total)
     }
 }
+
+/// Evict oldest cached media files from `dir` by mtime until total regular file size is `<= budget`.
+pub fn prune_directory_to_budget(dir: &Path, budget: u64) -> u64 {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    let mut entries = Vec::new();
+    let mut total = 0u64;
+    for entry in rd.flatten() {
+        let path = entry.path();
+        let Ok(meta) = path.symlink_metadata() else {
+            continue;
+        };
+        if !meta.is_file() {
+            continue;
+        }
+        let len = meta.len();
+        total = total.saturating_add(len);
+        entries.push((meta.modified().unwrap_or(std::time::UNIX_EPOCH), path, len));
+    }
+    if total <= budget {
+        return total;
+    }
+    entries.sort_by_key(|entry| entry.0);
+    for (_, path, size) in entries {
+        if total <= budget {
+            break;
+        }
+        if std::fs::remove_file(path).is_ok() {
+            total = total.saturating_sub(size);
+        }
+    }
+    total
+}
 /// The caller owns actual texture handles and removes returned evictions.
+/// Uses an O(1) stamp map + lazy min-heap so per-frame `touch()` allocates nothing and scans nothing.
 pub struct ResourceLru {
     budget: u64,
     used: u64,
-    sizes: HashMap<String, u64>,
-    order: VecDeque<String>,
+    clock: u64,
+    entries: HashMap<String, (u64, u64)>,
+    heap: std::collections::BinaryHeap<std::cmp::Reverse<(u64, String)>>,
 }
 impl ResourceLru {
     pub fn new(budget: u64) -> Self {
         Self {
             budget,
             used: 0,
-            sizes: HashMap::new(),
-            order: VecDeque::new(),
+            clock: 0,
+            entries: HashMap::new(),
+            heap: std::collections::BinaryHeap::new(),
         }
     }
     pub fn used(&self) -> u64 {
         self.used
     }
     pub fn touch(&mut self, key: &str) {
-        if self.sizes.contains_key(key) {
-            self.order.retain(|k| k != key);
-            self.order.push_back(key.to_owned());
+        if let Some(entry) = self.entries.get_mut(key) {
+            self.clock = self.clock.saturating_add(1);
+            entry.1 = self.clock;
         }
     }
     pub fn remove(&mut self, key: &str) {
-        if let Some(size) = self.sizes.remove(key) {
-            self.used -= size;
+        if let Some((size, _)) = self.entries.remove(key) {
+            self.used = self.used.saturating_sub(size);
         }
-        self.order.retain(|k| k != key);
     }
     pub fn insert(&mut self, key: String, bytes: u64) -> Vec<String> {
         let empty = std::collections::HashSet::new();
@@ -372,26 +408,35 @@ impl ResourceLru {
         protect_self: bool,
     ) -> Vec<String> {
         self.remove(&key);
+        self.clock = self.clock.saturating_add(1);
+        let stamp = self.clock;
         self.used = self.used.saturating_add(bytes);
-        self.sizes.insert(key.clone(), bytes);
-        self.order.push_back(key.clone());
+        self.entries.insert(key.clone(), (bytes, stamp));
+        self.heap.push(std::cmp::Reverse((stamp, key.clone())));
+
         let mut evicted = Vec::new();
+        let mut deferred = Vec::new();
         while self.used > self.budget {
-            let victim_idx = self
-                .order
-                .iter()
-                .position(|k| (!protect_self || k != &key) && !protected.contains(k));
-            let Some(idx) = victim_idx else {
+            let Some(std::cmp::Reverse((heap_stamp, victim))) = self.heap.pop() else {
                 break;
             };
-            if let Some(victim) = self.order.remove(idx) {
-                if let Some(size) = self.sizes.remove(&victim) {
-                    self.used = self.used.saturating_sub(size);
-                }
-                evicted.push(victim);
-            } else {
-                break;
+            let Some(&(cur_bytes, cur_stamp)) = self.entries.get(&victim) else {
+                continue;
+            };
+            if cur_stamp != heap_stamp {
+                self.heap.push(std::cmp::Reverse((cur_stamp, victim)));
+                continue;
             }
+            if (protect_self && victim == key) || protected.contains(&victim) {
+                deferred.push(std::cmp::Reverse((heap_stamp, victim)));
+                continue;
+            }
+            self.entries.remove(&victim);
+            self.used = self.used.saturating_sub(cur_bytes);
+            evicted.push(victim);
+        }
+        for item in deferred {
+            self.heap.push(item);
         }
         evicted
     }

@@ -937,6 +937,29 @@ fn circular_image_mesh(
     mesh
 }
 
+/// Canonical `avt_<md5>` cache key for an avatar URL, memoized in thread-local storage
+/// so per-frame avatar paints do zero repeated MD5 hashing.
+pub(crate) fn avatar_cache_key(url: &str) -> String {
+    thread_local! {
+        static AVATAR_KEY_CACHE: std::cell::RefCell<HashMap<String, String>> =
+            std::cell::RefCell::new(HashMap::with_capacity(256));
+    }
+    AVATAR_KEY_CACHE.with(|cell| {
+        let mut map = cell.borrow_mut();
+        if let Some(hit) = map.get(url) {
+            return hit.clone();
+        }
+        let file_or_base = crate::chat::avatar_file_key(Some(url))
+            .unwrap_or_else(|| url.split('?').next().unwrap_or(url).to_string());
+        let key = format!("avt_{}", crate::crypto::md5_hex(&file_or_base));
+        if map.len() >= 1024 {
+            map.clear();
+        }
+        map.insert(url.to_string(), key.clone());
+        key
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 fn paint_single_circle_avatar(
     painter: &egui::Painter,
@@ -955,13 +978,7 @@ fn paint_single_circle_avatar(
             && !u.contains("avatar_default")
             && (u.starts_with("http://") || u.starts_with("https://"))
     }) {
-        let file_or_base = crate::chat::avatar_file_key(Some(url))
-            .unwrap_or_else(|| url.split('?').next().unwrap_or(url).to_string());
-        let hash = crate::crypto::md5_hex(&file_or_base);
-        // Issue #131: Use `avt_` key prefix so `worker.rs` decodes the full uncropped square
-        // avatar instead of applying the legacy `ava_` 160x160 center cutout crop (which zoomed
-        // 240x240 / 480x480 Zalo avatars by 1.5x–3x).
-        let key = format!("avt_{hash}");
+        let key = avatar_cache_key(url);
         if let Some(tex) = textures.get(&key) {
             crate::gui::mark_texture_used(&key);
             paint_circular_image(painter, center, radius, tex);
@@ -974,17 +991,9 @@ fn paint_single_circle_avatar(
         }
         if loading.insert(key.clone()) {
             if let Some(tx) = WORKER_TX.get() {
-                let cache_dir = crate::account_manager::media_cache_dir();
-                let legacy_cache = cache_dir.join(format!("ava_{hash}.png"));
-                let new_cache = cache_dir.join(format!("avt_{hash}.png"));
-                let fetch_url = if !new_cache.is_file() && legacy_cache.is_file() {
-                    format!("local://{}", legacy_cache.display())
-                } else {
-                    url.to_string()
-                };
                 let _ = tx.send(WorkerCmd::FetchStickerImage {
                     key,
-                    url: fetch_url,
+                    url: url.to_string(),
                 });
             }
         }
@@ -1724,12 +1733,9 @@ pub(super) fn render_toggle_switch(
         );
     }
 
+    let t = ui.ctx().animate_bool_with_time(resp.id, *value, 0.14);
     let knob_radius = 7.5_f32;
-    let knob_x = if *value {
-        rect.right() - 10.0
-    } else {
-        rect.left() + 10.0
-    };
+    let knob_x = egui::lerp((rect.left() + 10.0)..=(rect.right() - 10.0), t);
     let knob_col = if enabled {
         Color32::WHITE
     } else {
@@ -1956,20 +1962,23 @@ pub(in crate::gui) fn icon_button(
         Sense::hover()
     };
     let (rect, mut resp) = ui.allocate_exact_size(opts.size, sense);
-    let fill = if opts.active {
-        pal.bg_selected
-    } else if enabled && resp.hovered() {
-        if opts.danger {
+    let hover_t = ui
+        .ctx()
+        .animate_bool_with_time(resp.id, enabled && resp.hovered(), 0.10);
+    if opts.active {
+        ui.painter()
+            .rect_filled(rect, Rounding::same(opts.rounding), pal.bg_selected);
+    } else if hover_t > 0.01 {
+        let hover_col = if opts.danger {
             pal.soft_tint(pal.danger)
         } else {
             pal.bg_hover
-        }
-    } else {
-        Color32::TRANSPARENT
-    };
-    if fill != Color32::TRANSPARENT {
-        ui.painter()
-            .rect_filled(rect, Rounding::same(opts.rounding), fill);
+        };
+        ui.painter().rect_filled(
+            rect,
+            Rounding::same(opts.rounding),
+            hover_col.gamma_multiply(hover_t),
+        );
     }
     let fg = if !enabled {
         pal.text_muted
@@ -2020,12 +2029,26 @@ pub(in crate::gui) fn drawer_accordion_header(
     width: f32,
 ) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(width.max(120.0), 34.0), Sense::click());
-    if resp.hovered() {
-        ui.painter()
-            .rect_filled(rect, Rounding::same(RADIUS_SM), pal.bg_hover);
+    let hover_t = ui
+        .ctx()
+        .animate_bool_with_time(resp.id, resp.hovered(), 0.12);
+    let band_rect = rect.expand2(Vec2::new(8.0, 0.0));
+    ui.painter()
+        .rect_filled(band_rect, Rounding::same(RADIUS_SM), pal.surface_subtle);
+    if hover_t > 0.01 {
+        ui.painter().rect_filled(
+            band_rect,
+            Rounding::same(RADIUS_SM),
+            pal.bg_hover.gamma_multiply(hover_t),
+        );
     }
+    ui.painter().rect_stroke(
+        band_rect,
+        Rounding::same(RADIUS_SM),
+        Stroke::new(1.0_f32, pal.border),
+    );
     ui.painter().text(
-        Pos2::new(rect.left() + SPACE_SM, rect.center().y),
+        Pos2::new(rect.left(), rect.center().y),
         egui::Align2::LEFT_CENTER,
         title,
         FontId::new(FONT_MD, semibold_family_for(ui)),
@@ -2033,7 +2056,7 @@ pub(in crate::gui) fn drawer_accordion_header(
     );
     draw_lucide_icon(
         ui.painter(),
-        Pos2::new(rect.right() - 12.0, rect.center().y),
+        Pos2::new(rect.right() - 4.0, rect.center().y),
         if open {
             lucide::CHEVRON_DOWN
         } else {
@@ -2099,6 +2122,10 @@ pub(super) fn setup_custom_fonts(ctx: &egui::Context) {
 #[doc(hidden)]
 pub fn build_font_definitions(font_choice: &str, with_cjk: bool) -> egui::FontDefinitions {
     let mut fonts = egui::FontDefinitions::default();
+    fonts.font_data.remove("Ubuntu-Light");
+    for list in fonts.families.values_mut() {
+        list.retain(|name| name != "Ubuntu-Light");
+    }
 
     const LUCIDE_BYTES: &[u8] = include_bytes!("../assets/fonts/lucide.ttf");
     fonts.font_data.insert(
@@ -2239,27 +2266,34 @@ pub fn build_font_definitions(font_choice: &str, with_cjk: bool) -> egui::FontDe
     }
     let _ = selected_semibold_loaded;
 
-    let font_candidates = [
-        "C:\\Windows\\Fonts\\segoeui.ttf",
-        "C:\\Windows\\Fonts\\arial.ttf",
-        "C:\\Windows\\Fonts\\tahoma.ttf",
-        "/System/Library/Fonts/Supplemental/Arial.ttf",
-        "/System/Library/Fonts/Supplemental/Tahoma.ttf",
-        "/Library/Fonts/Arial.ttf",
-        "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf",
-        "/usr/share/fonts/google-noto/NotoSans-Regular.ttf",
-        "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
-        "/usr/share/fonts/noto/NotoSans-Regular.ttf",
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-        "/usr/share/fonts/TTF/DejaVuSans.ttf",
-        "/usr/share/fonts/truetype/ubuntu/Ubuntu-R.ttf",
-        "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
-    ];
-    if let Some(font_data) = super::os_ops::read_first_font(&font_candidates) {
-        fonts.font_data.insert(
-            "vietnamese_font".to_owned(),
-            egui::FontData::from_owned(font_data),
+    let selected_covers_vietnamese = selected_font_loaded
+        && matches!(
+            choice_norm.as_str(),
+            "system" | "default" | "" | "segoe_ui" | "segoe" | "open_sans"
         );
+    if !selected_covers_vietnamese {
+        let font_candidates = [
+            "C:\\Windows\\Fonts\\segoeui.ttf",
+            "C:\\Windows\\Fonts\\arial.ttf",
+            "C:\\Windows\\Fonts\\tahoma.ttf",
+            "/System/Library/Fonts/Supplemental/Arial.ttf",
+            "/System/Library/Fonts/Supplemental/Tahoma.ttf",
+            "/Library/Fonts/Arial.ttf",
+            "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf",
+            "/usr/share/fonts/google-noto/NotoSans-Regular.ttf",
+            "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
+            "/usr/share/fonts/noto/NotoSans-Regular.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            "/usr/share/fonts/TTF/DejaVuSans.ttf",
+            "/usr/share/fonts/truetype/ubuntu/Ubuntu-R.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+        ];
+        if let Some(font_data) = super::os_ops::read_first_font(&font_candidates) {
+            fonts.font_data.insert(
+                "vietnamese_font".to_owned(),
+                egui::FontData::from_owned(font_data),
+            );
+        }
     }
 
     let cjk_candidates = [

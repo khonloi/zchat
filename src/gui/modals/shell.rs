@@ -169,17 +169,21 @@ pub(in crate::gui) fn modal_footer_right(
 ) -> (bool, bool) {
     let mut cancelled = false;
     let mut confirmed = false;
-    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-        ui.add_enabled_ui(confirm_enabled, |ui| {
-            if themed_button(ui, confirm_label, confirm_tone, BTN_HEIGHT_MD, pal).clicked() {
-                confirmed = true;
+    ui.allocate_ui_with_layout(
+        Vec2::new(ui.available_width(), BTN_HEIGHT_MD),
+        Layout::right_to_left(Align::Center),
+        |ui| {
+            ui.add_enabled_ui(confirm_enabled, |ui| {
+                if themed_button(ui, confirm_label, confirm_tone, BTN_HEIGHT_MD, pal).clicked() {
+                    confirmed = true;
+                }
+            });
+            ui.add_space(SPACE_SM);
+            if btn_secondary(ui, cancel_label, pal).clicked() {
+                cancelled = true;
             }
-        });
-        ui.add_space(SPACE_SM);
-        if btn_secondary(ui, cancel_label, pal).clicked() {
-            cancelled = true;
-        }
-    });
+        },
+    );
     (cancelled, confirmed)
 }
 
@@ -205,7 +209,7 @@ pub(in crate::gui) fn show_confirm_modal(
             max_width: 400.0,
             max_height: None,
             dismissible: true,
-            scrollable: true,
+            scrollable: false,
             padding: Margin::symmetric(SPACE_XL, 18.0),
         },
         |ui, _iw| {

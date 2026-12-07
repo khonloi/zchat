@@ -235,3 +235,41 @@ async fn existing_partial_is_not_deleted() {
     assert_eq!(std::fs::read(partial).unwrap(), b"other-job");
     std::fs::remove_dir_all(root).unwrap();
 }
+#[test]
+fn lru_touch_updates_recency_and_insert_protecting_skips_protected() {
+    let mut lru = ResourceLru::new(10);
+    assert!(lru.insert("a".into(), 4).is_empty());
+    assert!(lru.insert("b".into(), 4).is_empty());
+    lru.touch("a");
+    let mut protected = std::collections::HashSet::new();
+    protected.insert("b".to_string());
+    let evicted = lru.insert_protecting("c".into(), 5, &protected);
+    assert_eq!(evicted, vec!["a"]);
+    assert_eq!(lru.used(), 9);
+}
+#[test]
+fn prune_directory_to_budget_removes_oldest_until_under_budget() {
+    let root = temp();
+    let oldest = root.join("old.bin");
+    let middle = root.join("mid.bin");
+    let newest = root.join("new.bin");
+    let base = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+    for (p, offset, payload) in [
+        (&oldest, 10u64, b"0123456789".as_slice()),
+        (&middle, 20u64, b"012345".as_slice()),
+        (&newest, 30u64, b"012345".as_slice()),
+    ] {
+        let mut f = std::fs::File::create(p).unwrap();
+        f.write_all(payload).unwrap();
+        f.set_times(
+            std::fs::FileTimes::new().set_modified(base + std::time::Duration::from_secs(offset)),
+        )
+        .unwrap();
+    }
+    let remaining = prune_directory_to_budget(&root, 12);
+    assert_eq!(remaining, 12);
+    assert!(!oldest.exists());
+    assert!(middle.exists());
+    assert!(newest.exists());
+    std::fs::remove_dir_all(root).unwrap();
+}

@@ -190,7 +190,7 @@ pub enum GuiEvent {
         >,
     },
     QrReady {
-        qr_login: QrLogin,
+        qr_login: Box<QrLogin>,
         qr_image: egui::ColorImage,
     },
     QrScanned {
@@ -230,7 +230,7 @@ pub enum GuiEvent {
     },
     AttachmentSent {
         thread_id: String,
-        msg: ChatMessage,
+        msg: Box<ChatMessage>,
     },
     /// Files resolved by a picker, paste or drop, ready to join the composer queue.
     AttachmentsPrepared(attachments::PreparedBatch),
@@ -249,7 +249,7 @@ pub enum GuiEvent {
     CallVideoCleared(String),
     ZInstantCardLoaded {
         msg_id: String,
-        card: crate::chat::OaRichCard,
+        card: Box<crate::chat::OaRichCard>,
     },
     StickerStoreLoaded(Vec<crate::chat::StickerPackInfo>),
     StickerPackItemsLoaded {
@@ -291,7 +291,7 @@ pub enum GuiEvent {
         thread_id: String,
         text: String,
         msg_id: String,
-        quoted: ChatMessage,
+        quoted: Box<ChatMessage>,
     },
     Reacted {
         thread_id: String,
@@ -663,7 +663,7 @@ pub enum GuiEvent {
         path: std::path::PathBuf,
     },
     /// Prebuilt font definitions loaded off UI thread.
-    FontsPrepared(egui::FontDefinitions),
+    FontsPrepared(Box<egui::FontDefinitions>),
 }
 
 /// Summary shown when phone sync ends. `phone_error` explains why the phone step
@@ -1544,6 +1544,25 @@ pub(super) struct MentionProfileSheet {
     pub is_group_context: bool,
 }
 
+/// Cached `(thread_id, threads_gen, members_len, (avatar_map, name_map))` for active group chat.
+type GroupLookupCache = (
+    String,
+    u64,
+    usize,
+    std::sync::Arc<(HashMap<String, String>, HashMap<String, String>)>,
+);
+/// Cached `(thread_id, threads_gen, id->idx)` reply index map avoiding `O(V*N)` linear scans.
+type ReplyIndexCache = (String, u64, std::sync::Arc<HashMap<String, usize>>);
+/// Cached `(thread_id, query, starred_only, threads_gen, matching_indices)` for in-chat search.
+type InChatSearchCache = (String, String, bool, u64, std::sync::Arc<Vec<usize>>);
+/// Cached Info Drawer keyword watch hits `(thread_id, threads_gen, kws_hash, hits)`.
+type DrawerWatchHitsCache = (
+    String,
+    u64,
+    u64,
+    std::sync::Arc<Vec<(String, String, String, String)>>,
+);
+
 pub struct ZaloGuiApp {
     dark_mode: bool,
     theme_dirty: bool,
@@ -1793,6 +1812,32 @@ pub struct ZaloGuiApp {
     schedule_custom_input: String,
     schedule_editing_id: Option<i64>,
     scheduled_items: Vec<crate::scheduler::ScheduledMessage>,
+    /// Monotonic counter bumped whenever thread metadata/messages mutate for UI view-model caches.
+    threads_generation: u64,
+    /// Pending dirty thread IDs waiting for debounced background persistence.
+    dirty_thread_ids: HashSet<String>,
+    /// Set when an un-scoped mutation requires persisting all in-memory threads on next flush.
+    persist_all_dirty: bool,
+    /// Set when dirty thread writes await scheduling onto `persist_deadline_secs`.
+    persist_dirty_pending: bool,
+    /// Monotonic egui input-time deadline (`i.time + 0.9`) for coalescing burst thread saves.
+    persist_deadline_secs: Option<f64>,
+    /// Cached `(thread_id, threads_gen, members_len, (avatar_map, name_map))` for active group chat.
+    group_lookup_cache: Option<GroupLookupCache>,
+    /// Cached `(thread_id, threads_gen, id->idx)` reply index map avoiding `O(V*N)` linear scans.
+    reply_index_cache: Option<ReplyIndexCache>,
+    /// Cached `(thread_id, query, starred_only, threads_gen, matching_indices)` for in-chat search.
+    in_chat_search_cache: Option<InChatSearchCache>,
+    /// Cached Info Drawer scans (`shared_photos`, `shared_files`, `shared_links`, `pinned_msgs`).
+    drawer_scan_cache: Option<crate::gui::workspace::DrawerScanCache>,
+    /// Cached Info Drawer keyword watch hits `(thread_id, threads_gen, kws_hash, hits)`.
+    drawer_watch_hits_cache: Option<DrawerWatchHitsCache>,
+    /// Per-thread measured chat bubble height cache `(thread_id, style_sig, idx -> (msg_sig, h))`.
+    chat_bubble_heights: (String, u64, HashMap<usize, (u64, f32)>),
+    /// Cached sidebar pinned thread count `(threads_gen, pinned_settings_len, count)`.
+    cached_pinned_count: Option<(u64, usize, usize)>,
+    /// Monotonic counter bumped when non-avatar textures upload so bubble height caches refresh.
+    textures_generation: u64,
     phone_sync_progress: f32,
     phone_sync_status: String,
     /// Hộp "Đã lưu" toàn cục (WaveA2): modal + cache + draft ghi chú/hạn.
@@ -2183,6 +2228,19 @@ impl ZaloGuiApp {
             group_note_loading: HashSet::new(),
             group_note_load_error: HashMap::new(),
             group_stats_loading: HashSet::new(),
+            threads_generation: 1,
+            dirty_thread_ids: HashSet::new(),
+            persist_all_dirty: false,
+            persist_dirty_pending: false,
+            persist_deadline_secs: None,
+            group_lookup_cache: None,
+            reply_index_cache: None,
+            in_chat_search_cache: None,
+            drawer_scan_cache: None,
+            drawer_watch_hits_cache: None,
+            chat_bubble_heights: (String::new(), 0, HashMap::new()),
+            cached_pinned_count: None,
+            textures_generation: 1,
             group_summary_pending: None,
             group_jump_pending: None,
             script_tab: 0,
@@ -2339,7 +2397,10 @@ impl ZaloGuiApp {
         };
         worker::start_settings_writer(&gui_tx);
         spawn_session_worker(session, gui_tx, cc.egui_ctx.clone());
-        ensure_cjk_font(&cc.egui_ctx, thread_texts(&app.threads));
+        ensure_cjk_font(
+            &cc.egui_ctx,
+            thread_texts(&app.threads[..app.threads.len().min(40)]),
+        );
 
         if let Some(wtx) = WORKER_TX.get() {
             if !app.user_uin.is_empty() {
@@ -2438,8 +2499,23 @@ pub(crate) fn can_attempt_sticker_fetch(
 
 /// Canonical cache key for photo/link thumbnails so `.jxl` and `.jpg` variants share one texture and cache file.
 pub(crate) fn thumb_cache_key(url: &str) -> String {
-    let canonical = crate::store::jxl_to_jpg_url(url);
-    format!("thumb_{}", crate::crypto::md5_hex(&canonical))
+    thread_local! {
+        static THUMB_KEY_CACHE: std::cell::RefCell<HashMap<String, String>> =
+            std::cell::RefCell::new(HashMap::with_capacity(256));
+    }
+    THUMB_KEY_CACHE.with(|cell| {
+        let mut map = cell.borrow_mut();
+        if let Some(hit) = map.get(url) {
+            return hit.clone();
+        }
+        let canonical = crate::store::jxl_to_jpg_url(url);
+        let key = format!("thumb_{}", crate::crypto::md5_hex(&canonical));
+        if map.len() >= 1024 {
+            map.clear();
+        }
+        map.insert(url.to_string(), key.clone());
+        key
+    })
 }
 
 /// Returns `true` when `key` has reached `MAX_STICKER_FETCH_ATTEMPTS`.
@@ -2533,6 +2609,9 @@ pub(crate) fn push_pending_texture_upload<T>(
     if let Some((_, existing)) = queue.iter_mut().find(|(k, _)| k == &key) {
         *existing = payload;
         return;
+    }
+    while queue.len() >= 128 {
+        queue.pop_front();
     }
     queue.push_back((key, payload));
 }
@@ -2762,6 +2841,7 @@ pub(crate) fn queue_sticker_fetch(
 }
 
 /// Queues background hydration of a ZInstant PC HTML OA card without borrowing `ZaloGuiApp`.
+#[allow(dead_code)]
 pub(crate) fn queue_zinstant_fetch(
     loading_stickers: &mut HashSet<String>,
     failed_stickers: &HashMap<String, (u8, std::time::Instant)>,
@@ -2769,20 +2849,34 @@ pub(crate) fn queue_zinstant_fetch(
     url: String,
     base_card: crate::chat::OaRichCard,
 ) {
+    queue_zinstant_fetch_ref(loading_stickers, failed_stickers, &msg_id, &url, &base_card);
+}
+
+/// Queues background hydration of a ZInstant card only cloning `base_card` on cache/cooldown miss.
+pub(crate) fn queue_zinstant_fetch_ref(
+    loading_stickers: &mut HashSet<String>,
+    failed_stickers: &HashMap<String, (u8, std::time::Instant)>,
+    msg_id: &str,
+    url: &str,
+    base_card: &crate::chat::OaRichCard,
+) {
     if msg_id.is_empty() || url.is_empty() {
         return;
     }
     let key = format!("zinst_{msg_id}");
-    enqueue_fetch_cmd(
-        loading_stickers,
-        failed_stickers,
-        key,
-        WorkerCmd::FetchZInstantCard {
-            msg_id,
-            url,
-            base_card,
-        },
-    );
+    if loading_stickers.contains(&key)
+        || !can_attempt_sticker_fetch(failed_stickers, &key, std::time::Instant::now())
+    {
+        return;
+    }
+    loading_stickers.insert(key);
+    if let Some(tx) = WORKER_TX.get() {
+        let _ = tx.send(WorkerCmd::FetchZInstantCard {
+            msg_id: msg_id.to_string(),
+            url: url.to_string(),
+            base_card: base_card.clone(),
+        });
+    }
 }
 
 /// Emit a masked or unmasked corner popup and OS banner without borrowing `self.threads`.
@@ -2833,7 +2927,7 @@ pub fn push_thread_chat_notification(
                 unread_count,
             );
             if let Some(ref url) = avt_url {
-                let tex_key = thumb_cache_key(url);
+                let tex_key = theme::avatar_cache_key(url);
                 queue_sticker_fetch(
                     sticker_textures,
                     loading_stickers,
@@ -3240,17 +3334,100 @@ impl ZaloGuiApp {
     /// socket control events (`pin_message` / `unpin_topic`) instead.
     fn maybe_refresh_board_pins(&mut self) {}
 
-    fn persist_threads_async(&self) {
+    fn schedule_persist_flush(&mut self) {
+        self.threads_generation = self.threads_generation.wrapping_add(1);
+        self.persist_dirty_pending = true;
+    }
+
+    /// Enqueue a single modified thread for debounced dirty-only SQLite persistence.
+    fn persist_thread_dirty(&mut self, thread_id: &str) {
+        if !thread_id.is_empty() && thread_id != "0" {
+            self.dirty_thread_ids.insert(thread_id.to_string());
+        } else {
+            self.persist_all_dirty = true;
+        }
+        self.schedule_persist_flush();
+    }
+
+    /// Enqueue a batch of modified thread IDs for debounced dirty-only SQLite persistence.
+    fn persist_threads_dirty(&mut self, thread_ids: &[String]) {
+        for tid in thread_ids {
+            if !tid.is_empty() && tid != "0" {
+                self.dirty_thread_ids.insert(tid.clone());
+            }
+        }
+        if !self.dirty_thread_ids.is_empty() || self.persist_all_dirty {
+            self.schedule_persist_flush();
+        }
+    }
+
+    fn persist_threads_async(&mut self) {
+        self.persist_all_dirty = true;
+        self.schedule_persist_flush();
+    }
+
+    /// Immediately emit queued dirty thread updates (or full snapshot) to the background writer.
+    fn flush_dirty_threads_now(&mut self, flush_json: bool) {
         self.publish_known_threads();
-        if self.user_uin.is_empty() {
+        let uin = self.user_uin.clone();
+        if uin.is_empty() {
+            self.dirty_thread_ids.clear();
+            self.persist_all_dirty = false;
+            self.persist_dirty_pending = false;
+            self.persist_deadline_secs = None;
             return;
         }
-        let snapshot = self.threads.clone();
-        if let Some(wtx) = WORKER_TX.get() {
-            let _ = wtx.send(WorkerCmd::PersistThreads {
-                uin: self.user_uin.clone(),
-                threads: snapshot,
-            });
+        if self.persist_all_dirty {
+            let snapshot = self.threads.clone();
+            if let Some(wtx) = WORKER_TX.get() {
+                let _ = wtx.send(WorkerCmd::PersistThreads {
+                    uin: uin.clone(),
+                    threads: snapshot,
+                });
+            }
+        } else if !self.dirty_thread_ids.is_empty() {
+            let dirty: Vec<Thread> = self
+                .threads
+                .iter()
+                .filter(|t| self.dirty_thread_ids.contains(&t.id))
+                .cloned()
+                .collect();
+            if !dirty.is_empty() {
+                if let Some(wtx) = WORKER_TX.get() {
+                    let _ = wtx.send(WorkerCmd::PersistDirtyThreads {
+                        uin: uin.clone(),
+                        threads: dirty,
+                    });
+                }
+            }
+        }
+        self.dirty_thread_ids.clear();
+        self.persist_all_dirty = false;
+        self.persist_dirty_pending = false;
+        self.persist_deadline_secs = None;
+        if flush_json {
+            if let Some(wtx) = WORKER_TX.get() {
+                let _ = wtx.send(WorkerCmd::FlushPersistedThreads { uin });
+            }
+        }
+    }
+
+    /// Flush debounced dirty persistence once the coalescing window elapses.
+    fn poll_dirty_persist_debounce(&mut self, ctx: &egui::Context) {
+        if !self.persist_dirty_pending && self.persist_deadline_secs.is_none() {
+            return;
+        }
+        let now_secs = ctx.input(|i| i.time);
+        if self.persist_dirty_pending && self.persist_deadline_secs.is_none() {
+            self.persist_deadline_secs = Some(now_secs + 0.9);
+        }
+        let Some(deadline) = self.persist_deadline_secs else {
+            return;
+        };
+        if now_secs >= deadline {
+            self.flush_dirty_threads_now(false);
+        } else {
+            ctx.request_repaint_after(Duration::from_secs_f64((deadline - now_secs).max(0.01)));
         }
     }
     /// Gửi ghi chú nhóm đang treo debounce cho worker lưu không block UI.
@@ -3504,6 +3681,15 @@ impl ZaloGuiApp {
         self.saved_items.clear();
         self.scheduled_items.clear();
         self.clear_pending_texture_uploads();
+        self.thread_list_cache = None;
+        self.group_lookup_cache = None;
+        self.reply_index_cache = None;
+        self.in_chat_search_cache = None;
+        self.drawer_scan_cache = None;
+        self.drawer_watch_hits_cache = None;
+        self.chat_bubble_heights.2.clear();
+        self.cached_pinned_count = None;
+        self.threads_generation = self.threads_generation.wrapping_add(1);
         self.incoming_popup = None;
         self.reaction_inbox = crate::reactions::ReactionInbox::default();
         self.publish_known_threads();
@@ -3577,9 +3763,18 @@ impl ZaloGuiApp {
                 ..TextureOptions::LINEAR
             }
         };
-        let bytes = (image.size[0] as u64)
+        let raw_bytes = (image.size[0] as u64)
             .saturating_mul(image.size[1] as u64)
             .saturating_mul(4);
+        // Linear mipmaps allocate roughly 1/3 additional VRAM beyond level-0 RGBA pixels.
+        let bytes = if is_call_texture_key(&key) {
+            raw_bytes
+        } else {
+            raw_bytes.saturating_mul(4) / 3
+        };
+        if !is_call_texture_key(&key) && !key.starts_with("avt_") && !key.starts_with("ava_") {
+            self.textures_generation = self.textures_generation.wrapping_add(1);
+        }
         let tex = ctx.load_texture(&key, image, options);
         install_uploaded_texture(
             &mut self.sticker_textures,
@@ -3676,6 +3871,15 @@ impl ZaloGuiApp {
                         self.group_summary_pending = None;
                         self.group_jump_pending = None;
                         self.clear_pending_texture_uploads();
+                        self.thread_list_cache = None;
+                        self.group_lookup_cache = None;
+                        self.reply_index_cache = None;
+                        self.in_chat_search_cache = None;
+                        self.drawer_scan_cache = None;
+                        self.drawer_watch_hits_cache = None;
+                        self.chat_bubble_heights.2.clear();
+                        self.cached_pinned_count = None;
+                        self.threads_generation = self.threads_generation.wrapping_add(1);
                     }
                     // Refresh (đã login ĐÚNG cùng tài khoản) thì merge, KHÔNG clear —
                     // đổi sang tài khoản khác PHẢI clear sạch state cũ (#119).
@@ -3692,6 +3896,19 @@ impl ZaloGuiApp {
                     }
                     if !is_refresh {
                         self.threads.clear();
+                        self.dirty_thread_ids.clear();
+                        self.persist_all_dirty = false;
+                        self.persist_dirty_pending = false;
+                        self.persist_deadline_secs = None;
+                        self.thread_list_cache = None;
+                        self.group_lookup_cache = None;
+                        self.reply_index_cache = None;
+                        self.in_chat_search_cache = None;
+                        self.drawer_scan_cache = None;
+                        self.drawer_watch_hits_cache = None;
+                        self.chat_bubble_heights.2.clear();
+                        self.cached_pinned_count = None;
+                        self.threads_generation = self.threads_generation.wrapping_add(1);
                         self.unread_counts.clear();
                         self.reaction_unread_counts.clear();
                         self.notified_msg_ids.clear();
@@ -3741,19 +3958,44 @@ impl ZaloGuiApp {
                     }
                     if self.is_logged_in && !updates.is_empty() {
                         self.flush_group_note_pending();
-                        let prev_selected = self.threads.get(self.selected_thread_index).cloned();
-                        let live_ids: HashSet<String> = self
-                            .threads
-                            .iter()
-                            .chain(updates.iter())
-                            .filter(|u| !u.id.is_empty() && u.id != "0")
-                            .map(|u| u.id.clone())
-                            .collect();
-                        let update_ids: HashSet<String> = updates
-                            .iter()
-                            .filter(|u| !u.id.is_empty() && u.id != "0")
-                            .map(|u| u.id.clone())
-                            .collect();
+                        let prev_selected =
+                            self.threads
+                                .get(self.selected_thread_index)
+                                .map(|t| Thread {
+                                    presentation: t.presentation.clone(),
+                                    unread: t.unread.clone(),
+                                    id: t.id.clone(),
+                                    name: t.name.clone(),
+                                    preview: String::new(),
+                                    time: String::new(),
+                                    avatar: t.avatar.clone(),
+                                    is_group: t.is_group,
+                                    messages: Vec::new(),
+                                    vanish: None,
+                                });
+                        let mut thread_idx_by_id: HashMap<String, usize> =
+                            HashMap::with_capacity(self.threads.len() + updates.len());
+                        for (idx, t) in self.threads.iter().enumerate() {
+                            if !t.id.is_empty() && t.id != "0" {
+                                thread_idx_by_id.insert(t.id.clone(), idx);
+                            }
+                        }
+                        let mut live_ids: HashSet<String> = HashSet::with_capacity(
+                            self.threads.len().saturating_add(updates.len()),
+                        );
+                        for t in &self.threads {
+                            if !t.id.is_empty() && t.id != "0" {
+                                live_ids.insert(t.id.clone());
+                            }
+                        }
+                        let mut update_ids: HashSet<String> = HashSet::with_capacity(updates.len());
+                        for u in &updates {
+                            if !u.id.is_empty() && u.id != "0" {
+                                live_ids.insert(u.id.clone());
+                                update_ids.insert(u.id.clone());
+                            }
+                        }
+                        let mut dirty_tids: Vec<String> = Vec::with_capacity(updates.len());
 
                         let active_tid = prev_selected
                             .as_ref()
@@ -3780,8 +4022,9 @@ impl ZaloGuiApp {
                                 &mut nt,
                                 now_ts,
                             );
-                            if let Some(existing) = self.threads.iter_mut().find(|t| t.id == nt.id)
-                            {
+                            if let Some(&existing_idx) = thread_idx_by_id.get(&nt.id) {
+                                let existing = &mut self.threads[existing_idx];
+                                dirty_tids.push(existing.id.clone());
                                 let is_thread_muted = crate::unread::is_thread_muted(
                                     &self.settings.muted_threads,
                                     existing,
@@ -3793,14 +4036,22 @@ impl ZaloGuiApp {
                                 );
                                 let was_empty = existing.messages.is_empty();
                                 let old_len = existing.messages.len();
-                                let old_max_ts =
-                                    existing.messages.iter().map(|m| m.ts).max().unwrap_or(0);
-                                let old_ids: std::collections::HashSet<String> = existing
-                                    .messages
-                                    .iter()
-                                    .filter(|m| !m.id.is_empty())
-                                    .map(|m| m.id.clone())
-                                    .collect();
+                                let old_max_ts = if nt.messages.is_empty() {
+                                    0
+                                } else {
+                                    existing.messages.iter().map(|m| m.ts).max().unwrap_or(0)
+                                };
+                                let old_ids: std::collections::HashSet<String> =
+                                    if nt.messages.is_empty() {
+                                        std::collections::HashSet::new()
+                                    } else {
+                                        existing
+                                            .messages
+                                            .iter()
+                                            .filter(|m| !m.id.is_empty())
+                                            .map(|m| m.id.clone())
+                                            .collect()
+                                    };
                                 let seen = existing.unread.last_seen_id.as_deref().unwrap_or("");
                                 #[cfg(windows)]
                                 if parked_live
@@ -4008,6 +4259,7 @@ impl ZaloGuiApp {
                                     nt.vanish = None;
                                 }
                                 crate::chat::merge_thread_into(existing, nt, true);
+                                dirty_tids.push(existing.id.clone());
                                 if let Some(until) = settings_muted_until {
                                     existing.presentation.muted = true;
                                     existing.unread.muted = true;
@@ -4053,6 +4305,9 @@ impl ZaloGuiApp {
                                     if !parked {
                                         let _ = advance_thread_read_point(&mut nt);
                                     }
+                                    dirty_tids.push(nt.id.clone());
+                                    let new_idx = self.threads.len();
+                                    thread_idx_by_id.insert(nt.id.clone(), new_idx);
                                     self.threads.push(nt);
                                     continue;
                                 }
@@ -4104,6 +4359,9 @@ impl ZaloGuiApp {
                                         );
                                     }
                                 }
+                                dirty_tids.push(nt.id.clone());
+                                let new_idx = self.threads.len();
+                                thread_idx_by_id.insert(nt.id.clone(), new_idx);
                                 self.threads.push(nt);
                             }
                         }
@@ -4168,8 +4426,9 @@ impl ZaloGuiApp {
                             }
                         }
                         self.refresh_vanish_watch();
+                        self.threads_generation = self.threads_generation.wrapping_add(1);
                         if !is_history_delivery {
-                            self.persist_threads_async();
+                            self.persist_threads_dirty(&dirty_tids);
                         }
                         // Script on_message/on_keyword: kiểm tra gate RAM rồi đẩy worker chạy off UI.
                         if !script_msg_pending.is_empty() {
@@ -4211,6 +4470,19 @@ impl ZaloGuiApp {
                 }
                 GuiEvent::LocalDataWiped => {
                     self.threads.clear();
+                    self.dirty_thread_ids.clear();
+                    self.persist_all_dirty = false;
+                    self.persist_dirty_pending = false;
+                    self.persist_deadline_secs = None;
+                    self.thread_list_cache = None;
+                    self.group_lookup_cache = None;
+                    self.reply_index_cache = None;
+                    self.in_chat_search_cache = None;
+                    self.drawer_scan_cache = None;
+                    self.drawer_watch_hits_cache = None;
+                    self.chat_bubble_heights.2.clear();
+                    self.cached_pinned_count = None;
+                    self.threads_generation = self.threads_generation.wrapping_add(1);
                     self.unread_counts.clear();
                     self.reaction_unread_counts.clear();
                     self.notified_msg_ids.clear();
@@ -4268,6 +4540,19 @@ impl ZaloGuiApp {
                     self.user_name = name.clone();
                     self.user_avatar = avatar;
                     self.threads = threads;
+                    self.dirty_thread_ids.clear();
+                    self.persist_all_dirty = false;
+                    self.persist_dirty_pending = false;
+                    self.persist_deadline_secs = None;
+                    self.thread_list_cache = None;
+                    self.group_lookup_cache = None;
+                    self.reply_index_cache = None;
+                    self.in_chat_search_cache = None;
+                    self.drawer_scan_cache = None;
+                    self.drawer_watch_hits_cache = None;
+                    self.chat_bubble_heights.2.clear();
+                    self.cached_pinned_count = None;
+                    self.threads_generation = self.threads_generation.wrapping_add(1);
                     // Acc mới mang vanish policy riêng — rebuild watch để sweep
                     // thread khôi phục từ SQLite, không giữ watch của acc cũ (#875).
                     self.refresh_vanish_watch();
@@ -4345,7 +4630,7 @@ impl ZaloGuiApp {
                                 ..Default::default()
                             },
                         );
-                        self.persist_threads_async();
+                        self.persist_thread_dirty(&thread_id);
                     }
                     self.draft_map.remove(&thread_id);
                     self.draft_reply_map.remove(&thread_id);
@@ -4394,16 +4679,17 @@ impl ZaloGuiApp {
                                 ..Default::default()
                             },
                         );
-                        self.persist_threads_async();
+                        self.persist_thread_dirty(&thread_id);
                     }
                     self.status_msg = format!("Đã gửi nhãn dán lúc {}", crate::ui::clock());
                 }
                 GuiEvent::AttachmentSent { thread_id, msg } => {
+                    let msg = *msg;
                     if let Some(t) = self.threads.iter_mut().find(|t| t.id == thread_id) {
                         t.preview = msg.text.clone();
                         t.time = msg.time.clone();
                         merge_sent_message(t, msg);
-                        self.persist_threads_async();
+                        self.persist_thread_dirty(&thread_id);
                     }
                     self.status_msg = format!("Đã gửi đính kèm lúc {}", crate::ui::clock());
                 }
@@ -4414,6 +4700,7 @@ impl ZaloGuiApp {
                     msg_id,
                     quoted,
                 } => {
+                    let quoted = *quoted;
                     if let Some(t) = self.threads.iter_mut().find(|t| t.id == thread_id) {
                         t.preview = text.clone();
                         let now = crate::ui::clock();
@@ -4458,7 +4745,7 @@ impl ZaloGuiApp {
                                 ..Default::default()
                             },
                         );
-                        self.persist_threads_async();
+                        self.persist_thread_dirty(&thread_id);
                     }
                     self.draft_map.remove(&thread_id);
                     self.draft_reply_map.remove(&thread_id);
@@ -4524,7 +4811,7 @@ impl ZaloGuiApp {
                             }
                         }
                         if changed {
-                            self.persist_threads_async();
+                            self.persist_thread_dirty(&thread_id);
                         }
                         self.status_msg = "Đã thu hồi cảm xúc".into();
                     } else {
@@ -4775,7 +5062,7 @@ impl ZaloGuiApp {
                         if let Some(last) = t.messages.last() {
                             t.preview = last.text.clone();
                         }
-                        self.persist_threads_async();
+                        self.persist_thread_dirty(&thread_id);
                     }
                     self.status_msg = "Đã xóa tin nhắn ở phía bạn".into();
                 }
@@ -4820,7 +5107,7 @@ impl ZaloGuiApp {
                                 last.text.clone()
                             };
                         }
-                        self.persist_threads_async();
+                        self.persist_thread_dirty(&thread_id);
                     }
                     if recalled_outgoing {
                         self.status_msg = "Đã thu hồi tin nhắn với mọi người".into();
@@ -4850,7 +5137,7 @@ impl ZaloGuiApp {
                         if let Some(last) = t.messages.last() {
                             t.preview = last.text.clone();
                         }
-                        self.persist_threads_async();
+                        self.persist_thread_dirty(&thread_id);
                     }
                     self.status_msg = format!("Đã sửa tin nhắn lúc {}", crate::ui::clock());
                 }
@@ -4908,7 +5195,7 @@ impl ZaloGuiApp {
                                 if let Some(last) = t.messages.last() {
                                     t.preview = last.text.clone();
                                 }
-                                self.persist_threads_async();
+                                self.persist_thread_dirty(&thread_id);
                             }
                         }
                     }
@@ -5018,6 +5305,7 @@ impl ZaloGuiApp {
                     }
                 }
                 GuiEvent::ZInstantCardLoaded { msg_id, card } => {
+                    let card = *card;
                     let key = format!("zinst_{msg_id}");
                     self.loading_stickers.remove(&key);
                     self.failed_stickers.remove(&key);
@@ -5028,6 +5316,7 @@ impl ZaloGuiApp {
                             }
                         }
                     }
+                    self.threads_generation = self.threads_generation.wrapping_add(1);
                     ctx.request_repaint();
                 }
                 GuiEvent::StickerStoreLoaded(packs) => {
@@ -5796,7 +6085,7 @@ impl ZaloGuiApp {
                                 m.board_topic_id = topic_id;
                             }
                         }
-                        self.persist_threads_async();
+                        self.persist_thread_dirty(&thread_id);
                     }
                 }
                 GuiEvent::PollDetailLoaded { poll_id, result } => {
@@ -6195,6 +6484,19 @@ impl ZaloGuiApp {
                         let m_cnt = summary.messages_imported;
                         if uin == self.user_uin {
                             self.threads = threads;
+                            self.dirty_thread_ids.clear();
+                            self.persist_all_dirty = false;
+                            self.persist_dirty_pending = false;
+                            self.persist_deadline_secs = None;
+                            self.thread_list_cache = None;
+                            self.group_lookup_cache = None;
+                            self.reply_index_cache = None;
+                            self.in_chat_search_cache = None;
+                            self.drawer_scan_cache = None;
+                            self.drawer_watch_hits_cache = None;
+                            self.chat_bubble_heights.2.clear();
+                            self.cached_pinned_count = None;
+                            self.threads_generation = self.threads_generation.wrapping_add(1);
                             self.persist_threads_async();
                         }
                         self.show_toast(format!("Đã nhập {m_cnt} tin nhắn từ {t_cnt} hội thoại"));
@@ -6218,7 +6520,7 @@ impl ZaloGuiApp {
                     }
                 }
                 GuiEvent::FontsPrepared(defs) => {
-                    ctx.set_fonts(defs);
+                    ctx.set_fonts(*defs);
                 }
             }
         }
@@ -6272,6 +6574,7 @@ impl ZaloGuiApp {
     fn update_frame(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         #[cfg(windows)]
         self.update_windows_close(ctx);
+        self.poll_dirty_persist_debounce(ctx);
         if !self.is_parked_in_windows_tray() {
             self.ensure_windows_frameless_subclass(ctx);
         }
@@ -6293,6 +6596,8 @@ impl ZaloGuiApp {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
             } else if quit_now || close_requested {
                 self.allow_quit = true;
+                self.flush_group_note_pending();
+                self.flush_dirty_threads_now(true);
                 if let Some(tx) = WORKER_TX.get() {
                     let _ = tx.send(WorkerCmd::EndCall);
                 }
@@ -7828,6 +8133,7 @@ impl ZaloGuiApp {
     pub(crate) fn switch_to_saved_account(&mut self, target_uin: String) {
         // Pending notes belong to the current account's database; flush before the switch.
         self.flush_group_note_pending();
+        self.flush_dirty_threads_now(true);
         self.status_msg = "Đang chuyển tài khoản…".into();
         if let Some(tx) = WORKER_TX.get() {
             let _ = tx.send(WorkerCmd::SwitchAccount { target_uin });
@@ -7837,6 +8143,7 @@ impl ZaloGuiApp {
     /// Open the login screen to sign in one more account while keeping the current one.
     pub(crate) fn begin_add_account(&mut self) {
         self.flush_group_note_pending();
+        self.flush_dirty_threads_now(true);
         if let Err(e) = crate::account_manager::save_current_account_snapshot(&self.user_uin) {
             // Without a snapshot the current account could not be restored afterwards.
             self.show_toast(format!("Không lưu được phiên hiện tại: {e}"));
@@ -7857,6 +8164,15 @@ impl ZaloGuiApp {
         self.threads.clear();
         self.selected_thread_index = 0;
         self.clear_pending_texture_uploads();
+        self.thread_list_cache = None;
+        self.group_lookup_cache = None;
+        self.reply_index_cache = None;
+        self.in_chat_search_cache = None;
+        self.drawer_scan_cache = None;
+        self.drawer_watch_hits_cache = None;
+        self.chat_bubble_heights.2.clear();
+        self.cached_pinned_count = None;
+        self.threads_generation = self.threads_generation.wrapping_add(1);
         self.qr_texture = None;
         self.login_tab = LoginTab::QrCode;
         self.login_in_progress = true;
@@ -8260,7 +8576,6 @@ impl ZaloGuiApp {
                 self.app_lock_ui.focus_requested = true;
             }
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-            ensure_cjk_font(ctx, thread_texts(&self.threads));
         }
     }
 
@@ -8361,6 +8676,8 @@ impl ZaloGuiApp {
             return;
         }
         self.allow_quit = true;
+        self.flush_group_note_pending();
+        self.flush_dirty_threads_now(true);
         if let Some(tx) = WORKER_TX.get() {
             let _ = tx.send(WorkerCmd::EndCall);
         }

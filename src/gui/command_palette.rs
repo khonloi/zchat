@@ -169,15 +169,25 @@ impl ZaloGuiApp {
             self.command_palette_selected = entries.len() - 1;
         }
 
+        let ime_busy = self.ime_is_cjk && (self.ime_active || self.ime_just_committed);
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
+            self.command_palette_open = false;
+            return;
+        }
+        let mut key_navigated = false;
         if !entries.is_empty() {
-            if ctx.input(|i| i.key_pressed(Key::ArrowDown)) {
+            if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::ArrowDown)) {
                 self.command_palette_selected = (self.command_palette_selected + 1) % entries.len();
-            } else if ctx.input(|i| i.key_pressed(Key::ArrowUp)) {
+                key_navigated = true;
+            } else if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::ArrowUp)) {
                 self.command_palette_selected =
                     (self.command_palette_selected + entries.len() - 1) % entries.len();
+                key_navigated = true;
             }
         }
-        let trigger_selected = !entries.is_empty() && ctx.input(|i| i.key_pressed(Key::Enter));
+        let trigger_selected = !entries.is_empty()
+            && !ime_busy
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Enter));
 
         let screen = ctx.screen_rect();
         let scrim_resp = egui::Area::new(Id::new("command_palette_scrim"))
@@ -274,18 +284,50 @@ impl ZaloGuiApp {
                                                 },
                                             );
                                         }
-                                        let tx = row_r.left() + 12.0;
+                                        if selected && key_navigated {
+                                            row_resp.scroll_to_me(Some(egui::Align::Center));
+                                        }
+                                        let icon_str = match entry.kind {
+                                            PaletteEntryKind::Thread(_) => {
+                                                super::theme::lucide::MESSAGE_SQUARE
+                                            }
+                                            _ => super::theme::lucide::SPARKLES,
+                                        };
                                         ui.painter().text(
+                                            Pos2::new(row_r.left() + 18.0, row_r.center().y),
+                                            egui::Align2::CENTER_CENTER,
+                                            icon_str,
+                                            FontId::proportional(13.5),
+                                            if selected {
+                                                pal.primary
+                                            } else {
+                                                pal.text_muted
+                                            },
+                                        );
+                                        let badge_reserve = entry
+                                            .badge
+                                            .as_ref()
+                                            .map(|b| (b.chars().count() as f32 * 6.8) + 20.0)
+                                            .unwrap_or(12.0);
+                                        let tx = row_r.left() + 34.0;
+                                        let text_clip = Rect::from_min_max(
+                                            Pos2::new(tx, row_r.top()),
+                                            Pos2::new(
+                                                (row_r.right() - badge_reserve).max(tx + 40.0),
+                                                row_r.bottom(),
+                                            ),
+                                        );
+                                        ui.painter().with_clip_rect(text_clip).text(
                                             Pos2::new(tx, row_r.top() + 14.0),
                                             egui::Align2::LEFT_CENTER,
-                                            truncate_chars(&entry.title, 44),
+                                            &entry.title,
                                             FontId::new(FONT_MD, semibold_family_for(ui)),
                                             pal.text_primary,
                                         );
-                                        ui.painter().text(
+                                        ui.painter().with_clip_rect(text_clip).text(
                                             Pos2::new(tx, row_r.bottom() - 12.0),
                                             egui::Align2::LEFT_CENTER,
-                                            truncate_chars(&entry.subtitle, 54),
+                                            &entry.subtitle,
                                             FontId::proportional(FONT_XS),
                                             pal.text_muted,
                                         );
@@ -311,6 +353,20 @@ impl ZaloGuiApp {
                                     }
                                 }
                             });
+                        ui.add_space(6.0);
+                        ui.painter().hline(
+                            ui.available_rect_before_wrap().x_range(),
+                            ui.cursor().top(),
+                            Stroke::new(1.0_f32, pal.border),
+                        );
+                        ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new("↑↓ Chọn  ·  Enter Mở  ·  Esc Đóng")
+                                    .size(FONT_XS)
+                                    .color(pal.text_muted),
+                            );
+                        });
                     });
             })
             .response;

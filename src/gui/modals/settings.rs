@@ -1924,7 +1924,10 @@ impl crate::gui::ZaloGuiApp {
                                                     .fixed_decimals(0)
                                                     .suffix("%")
                                                     .show_value(true);
-                                                if ui.add(slider).changed() {
+                                                let slider_resp = ui.add(slider);
+                                                if slider_resp.drag_stopped()
+                                                    || (slider_resp.changed() && !slider_resp.dragged())
+                                                {
                                                     self.settings.font_scale = (pct / 100.0 * 100.0).round() / 100.0;
                                                     scale_changed = true;
                                                 }

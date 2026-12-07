@@ -96,13 +96,18 @@ pub(in crate::gui) fn render_chat_bubble(
             extract_oa_card_view(msg)
         };
     let is_oa_card = oa_card_opt.is_some();
-    let has_link_card = !suppress_cards
-        && !has_sticker
-        && !is_call_card
-        && !is_photo_card
-        && !is_file_card
-        && !is_oa_card
-        && extract_message_link_view(msg).is_some();
+    let link_view_opt = if suppress_cards
+        || has_sticker
+        || is_call_card
+        || is_photo_card
+        || is_file_card
+        || is_oa_card
+    {
+        None
+    } else {
+        extract_message_link_view(msg)
+    };
+    let has_link_card = link_view_opt.is_some();
     let has_interactive_card =
         is_call_card || is_oa_card || has_link_card || is_photo_card || is_file_card;
 
@@ -298,7 +303,7 @@ pub(in crate::gui) fn render_chat_bubble(
             if has_thumb_box {
                 max_text_width.min(260.0)
             } else {
-                let (cap, url, dom) = extract_message_link_view(msg).unwrap_or_default();
+                let (cap, url, dom) = link_view_opt.clone().unwrap_or_default();
                 let title = msg
                     .link_title
                     .as_deref()
@@ -350,26 +355,15 @@ pub(in crate::gui) fn render_chat_bubble(
             }
         }
     } else {
-        let recalled_label_str;
-        let display_str = if recalled_plain {
-            recalled_label_str = format!("{} Tin nhắn đã được thu hồi", lucide::BAN);
-            recalled_label_str.clone()
-        } else if let Some(stripped) = msg.text.strip_prefix("[Đã thu hồi] ") {
-            strip_markdown_syntax_for_width(stripped)
-        } else {
-            strip_markdown_syntax_for_width(&msg.text)
-        };
         let measure_sz = FONT_BODY;
-        let text_w = ui.fonts(|f| {
-            f.layout(
-                display_str,
-                FontId::proportional(measure_sz),
-                Color32::WHITE,
-                max_text_width,
-            )
-            .size()
-            .x
-        });
+        let text_w = if recalled_plain {
+            let label = format!("{} Tin nhắn đã được thu hồi", lucide::BAN);
+            cached_markdown_width_px(ui, &label, measure_sz, max_text_width)
+        } else if let Some(stripped) = msg.text.strip_prefix("[Đã thu hồi] ") {
+            cached_markdown_width_px(ui, stripped, measure_sz, max_text_width)
+        } else {
+            cached_markdown_width_px(ui, &msg.text, measure_sz, max_text_width)
+        };
         let sender_w = if show_group_sender {
             ui.fonts(|f| {
                 f.layout_no_wrap(
@@ -479,13 +473,13 @@ pub(in crate::gui) fn render_chat_bubble(
                         ui.set_min_width(content_width);
                         ui.set_max_width(content_width);
                         ui.with_layout(Layout::top_down(Align::Min), |ui| {
-                            quote_action = render_quote_block_with_media(
+                            quote_action = render_quote_block_with_media_resolved(
                                 ui,
                                 msg,
+                                quote_view.as_ref(),
                                 pal,
                                 true,
                                 content_width,
-                                quoted_target,
                                 Some(sticker_textures),
                                 Some(loading_stickers),
                                 Some(failed_stickers),
@@ -518,28 +512,19 @@ pub(in crate::gui) fn render_chat_bubble(
                                 );
                             }
                             render_translation(ui, msg, pal);
-                            if let Some(act) = render_reactions(ui, msg, pal, emoji_textures) {
-                                reaction_action = Some(act);
-                            }
                             let is_pending_or_failed = matches!(
                                 msg.delivery,
                                 crate::message_model::DeliveryState::Pending
                                     | crate::message_model::DeliveryState::Failed
                             );
-                            if (show_timestamp || is_pending_or_failed)
+                            let show_ts_row = (show_timestamp || is_pending_or_failed)
                                 && !has_sticker
-                                && !is_frameless_photo
-                            {
-                                let has_react_chip = msg.is_starred
-                                    || !msg.reactions.is_empty()
-                                    || !msg.reaction_summaries.is_empty();
-                                ui.add_space(if has_interactive_card {
-                                    8.0
-                                } else if has_react_chip {
-                                    4.5
-                                } else {
-                                    3.5
-                                });
+                                && !is_frameless_photo;
+                            let has_react_chip = msg.is_starred
+                                || !msg.reactions.is_empty()
+                                || !msg.reaction_summaries.is_empty();
+                            if show_ts_row {
+                                ui.add_space(if has_interactive_card { 6.0 } else { 3.0 });
                                 let (status_str, status_col) = match msg.delivery {
                                     crate::message_model::DeliveryState::Pending => (
                                         format!("{} · Đang gửi…", msg.time),
@@ -557,21 +542,38 @@ pub(in crate::gui) fn render_chat_bubble(
                                     }
                                     _ => (msg.time.clone(), pal.bubble_out_meta),
                                 };
-                                // Nhãn "(đã sửa)": tooltip liệt kê bản cũ; click handled
-                                // qua menu "Xem lịch sử sửa" (BubbleAction::ShowEditHistory).
                                 let status_str = if msg.edited {
                                     format!("{status_str} · (đã sửa)")
                                 } else {
                                     status_str
                                 };
-                                let status_resp = ui.label(
-                                    RichText::new(status_str).size(FONT_XS).color(status_col),
-                                );
-                                if msg.edited {
-                                    status_resp.on_hover_text(
-                                        "Tin này đã được sửa (thu hồi + gửi lại). Mở menu chuột phải → Xem lịch sử sửa.",
+                                ui.horizontal(|ui| {
+                                    let status_resp = ui.label(
+                                        RichText::new(status_str).size(FONT_XS).color(status_col),
                                     );
-                                }
+                                    if msg.edited {
+                                        status_resp.on_hover_text(
+                                            "Tin này đã được sửa (thu hồi + gửi lại). Mở menu chuột phải → Xem lịch sử sửa.",
+                                        );
+                                    }
+                                    if has_react_chip {
+                                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                            if let Some(act) =
+                                                render_reactions(ui, msg, pal, emoji_textures)
+                                            {
+                                                reaction_action = Some(act);
+                                            }
+                                        });
+                                    }
+                                });
+                            } else if has_react_chip {
+                                ui.add_space(2.0);
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if let Some(act) = render_reactions(ui, msg, pal, emoji_textures)
+                                    {
+                                        reaction_action = Some(act);
+                                    }
+                                });
                             }
                             if !vanished {
                                 if let Some(badge) = vanish_badge_label(vanish_remain) {
@@ -630,221 +632,249 @@ pub(in crate::gui) fn render_chat_bubble(
         });
         out_resp.inner
     } else {
-        ui.horizontal_top(|ui| {
-            let display_sender = if sender_is_name {
-                &msg.sender
-            } else {
-                thread_name
-            };
-            let sender_accent = avatar_color_for(display_sender, false);
-
-            // Sender Avatar (only on first message of a consecutive group)
-            if !prev_same_sender {
-                let (av_rect, _) = ui.allocate_exact_size(Vec2::new(30.0, 30.0), Sense::hover());
-                paint_user_avatar(
-                    ui.painter(),
-                    av_rect.center(),
-                    15.0,
-                    display_sender,
-                    false,
-                    sender_avatar,
-                    sticker_textures,
-                    loading_stickers,
-                );
-            } else {
-                ui.add_space(30.0);
-            }
-
-            let fill = if has_sticker || is_frameless_photo {
-                Color32::TRANSPARENT
-            } else if let Some(card) = &call_card_opt {
-                if card.is_missed_or_failed {
-                    pal.soft_tint(pal.danger)
+        ui.vertical(|ui| {
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                let display_sender = if sender_is_name {
+                    &msg.sender
                 } else {
-                    pal.bg_elevated
-                }
-            } else {
-                pal.bubble_in_bg
-            };
-            let stroke = if has_sticker || is_frameless_photo {
-                Stroke::NONE
-            } else if is_anti_recalled_msg {
-                Stroke::new(1.2_f32, pal.warning)
-            } else if let Some(card) = &call_card_opt {
-                let border_col = if card.is_missed_or_failed {
-                    pal.soft_stroke(pal.danger)
-                } else {
-                    pal.soft_stroke(pal.accent_online)
+                    thread_name
                 };
-                Stroke::new(1.2_f32, border_col)
-            } else {
-                Stroke::new(1.0_f32, pal.bubble_in_border)
-            };
-            let rounding = if has_sticker || is_frameless_photo {
-                Rounding::same(RADIUS_LG)
-            } else {
-                crate::gui::components::grouped_bubble_rounding(
-                    false,
-                    prev_same_sender,
-                    next_same_sender,
-                )
-            };
+                let sender_accent = avatar_color_for(display_sender, false);
 
-            ui.vertical(|ui| {
-                ui.set_max_width(total_bubble_w);
-                let mut card_action = None;
-                let mut quote_action = None;
-                let mut sender_action = None;
-                let mut reaction_action = None;
-                let fr = egui::Frame::none()
-                    .fill(fill)
-                    .stroke(stroke)
-                    .rounding(rounding)
-                    .inner_margin(Margin::symmetric(h_margin, v_margin))
-                    .show(ui, |ui| {
-                        ui.spacing_mut().item_spacing = ui.ctx().style().spacing.item_spacing;
-                        ui.set_min_width(content_width);
-                        ui.set_max_width(content_width);
-                        ui.with_layout(Layout::top_down(Align::Min), |ui| {
-                            if show_group_sender {
-                                let sender_resp = ui
-                                    .add(
-                                        egui::Label::new(
-                                            RichText::new(truncate_chars(display_sender, 22))
-                                                .color(sender_accent)
-                                                .size(12.0)
-                                                .strong(),
+                // Sender Avatar (only on first message of a consecutive group)
+                if !prev_same_sender {
+                    let (av_rect, _) =
+                        ui.allocate_exact_size(Vec2::new(30.0, 30.0), Sense::hover());
+                    paint_user_avatar(
+                        ui.painter(),
+                        av_rect.center(),
+                        15.0,
+                        display_sender,
+                        false,
+                        sender_avatar,
+                        sticker_textures,
+                        loading_stickers,
+                    );
+                    ui.add_space(8.0);
+                } else {
+                    ui.add_space(38.0);
+                }
+
+                let fill = if has_sticker || is_frameless_photo {
+                    Color32::TRANSPARENT
+                } else if let Some(card) = &call_card_opt {
+                    if card.is_missed_or_failed {
+                        pal.soft_tint(pal.danger)
+                    } else {
+                        pal.bg_elevated
+                    }
+                } else {
+                    pal.bubble_in_bg
+                };
+                let stroke = if has_sticker || is_frameless_photo {
+                    Stroke::NONE
+                } else if is_anti_recalled_msg {
+                    Stroke::new(1.2_f32, pal.warning)
+                } else if let Some(card) = &call_card_opt {
+                    let border_col = if card.is_missed_or_failed {
+                        pal.soft_stroke(pal.danger)
+                    } else {
+                        pal.soft_stroke(pal.accent_online)
+                    };
+                    Stroke::new(1.2_f32, border_col)
+                } else {
+                    Stroke::new(1.0_f32, pal.bubble_in_border)
+                };
+                let rounding = if has_sticker || is_frameless_photo {
+                    Rounding::same(RADIUS_LG)
+                } else {
+                    crate::gui::components::grouped_bubble_rounding(
+                        false,
+                        prev_same_sender,
+                        next_same_sender,
+                    )
+                };
+
+                ui.vertical(|ui| {
+                    ui.set_max_width(total_bubble_w);
+                    let mut card_action = None;
+                    let mut quote_action = None;
+                    let mut sender_action = None;
+                    let mut reaction_action = None;
+                    let fr = egui::Frame::none()
+                        .fill(fill)
+                        .stroke(stroke)
+                        .rounding(rounding)
+                        .inner_margin(Margin::symmetric(h_margin, v_margin))
+                        .show(ui, |ui| {
+                            ui.spacing_mut().item_spacing = ui.ctx().style().spacing.item_spacing;
+                            ui.set_min_width(content_width);
+                            ui.set_max_width(content_width);
+                            ui.with_layout(Layout::top_down(Align::Min), |ui| {
+                                if show_group_sender {
+                                    let sender_resp = ui
+                                        .add(
+                                            egui::Label::new(
+                                                RichText::new(truncate_chars(display_sender, 22))
+                                                    .color(sender_accent)
+                                                    .size(12.0)
+                                                    .strong(),
+                                            )
+                                            .sense(Sense::click()),
                                         )
-                                        .sense(Sense::click()),
-                                    )
-                                    .on_hover_cursor(CursorIcon::PointingHand)
-                                    .on_hover_text(format!("Xem thông tin {display_sender}"));
-                                if sender_resp.clicked() {
-                                    sender_action = Some(BubbleAction::OpenMentionProfile {
-                                        name: display_sender.to_string(),
-                                    });
+                                        .on_hover_cursor(CursorIcon::PointingHand)
+                                        .on_hover_text(format!("Xem thông tin {display_sender}"));
+                                    if sender_resp.clicked() {
+                                        sender_action = Some(BubbleAction::OpenMentionProfile {
+                                            name: display_sender.to_string(),
+                                        });
+                                    }
+                                    ui.add_space(2.0);
                                 }
-                                ui.add_space(2.0);
-                            }
-                            quote_action = render_quote_block_with_media(
-                                ui,
-                                msg,
-                                pal,
-                                false,
-                                content_width,
-                                quoted_target,
-                                Some(sticker_textures),
-                                Some(loading_stickers),
-                                Some(failed_stickers),
-                            );
-                            if let Some(card) = &call_card_opt {
-                                card_action = render_call_card_widget(ui, card, pal, content_width);
-                            } else if !render_sticker_widget(
-                                ui,
-                                msg,
-                                sticker_textures,
-                                loading_stickers,
-                                failed_stickers,
-                            ) {
-                                card_action = render_message_body(
+                                quote_action = render_quote_block_with_media_resolved(
                                     ui,
                                     msg,
-                                    thread_name,
+                                    quote_view.as_ref(),
                                     pal,
                                     false,
                                     content_width,
+                                    Some(sticker_textures),
+                                    Some(loading_stickers),
+                                    Some(failed_stickers),
+                                );
+                                if let Some(card) = &call_card_opt {
+                                    card_action =
+                                        render_call_card_widget(ui, card, pal, content_width);
+                                } else if !render_sticker_widget(
+                                    ui,
+                                    msg,
                                     sticker_textures,
                                     loading_stickers,
-                                    emoji_textures,
-                                    album,
                                     failed_stickers,
-                                    preview,
-                                    preview_loading,
-                                    preview_error,
-                                    md,
-                                );
-                            }
-                            render_translation(ui, msg, pal);
-                            if let Some(act) = render_reactions(ui, msg, pal, emoji_textures) {
-                                reaction_action = Some(act);
-                            }
-                            if show_timestamp && !has_sticker && !is_frameless_photo {
+                                ) {
+                                    card_action = render_message_body(
+                                        ui,
+                                        msg,
+                                        thread_name,
+                                        pal,
+                                        false,
+                                        content_width,
+                                        sticker_textures,
+                                        loading_stickers,
+                                        emoji_textures,
+                                        album,
+                                        failed_stickers,
+                                        preview,
+                                        preview_loading,
+                                        preview_error,
+                                        md,
+                                    );
+                                }
+                                render_translation(ui, msg, pal);
                                 let has_react_chip = msg.is_starred
                                     || !msg.reactions.is_empty()
                                     || !msg.reaction_summaries.is_empty();
-                                ui.add_space(if has_interactive_card {
-                                    8.0
+                                let show_ts_row =
+                                    show_timestamp && !has_sticker && !is_frameless_photo;
+                                if show_ts_row {
+                                    ui.add_space(if has_interactive_card { 6.0 } else { 3.0 });
+                                    let ts = if msg.edited {
+                                        format!("{} · (đã sửa)", msg.time)
+                                    } else {
+                                        msg.time.clone()
+                                    };
+                                    ui.horizontal(|ui| {
+                                        ui.label(
+                                            RichText::new(ts).color(pal.bubble_in_meta).size(11.0),
+                                        );
+                                        if has_react_chip {
+                                            ui.with_layout(
+                                                Layout::right_to_left(Align::Center),
+                                                |ui| {
+                                                    if let Some(act) = render_reactions(
+                                                        ui,
+                                                        msg,
+                                                        pal,
+                                                        emoji_textures,
+                                                    ) {
+                                                        reaction_action = Some(act);
+                                                    }
+                                                },
+                                            );
+                                        }
+                                    });
                                 } else if has_react_chip {
-                                    4.5
-                                } else {
-                                    3.5
-                                });
-                                let ts = if msg.edited {
-                                    format!("{} · (đã sửa)", msg.time)
-                                } else {
-                                    msg.time.clone()
-                                };
-                                ui.label(RichText::new(ts).color(pal.bubble_in_meta).size(11.0));
-                            }
-                            if !vanished {
-                                if let Some(badge) = vanish_badge_label(vanish_remain) {
-                                    if show_timestamp && !has_sticker && !is_frameless_photo {
-                                        ui.add_space(1.0);
-                                    }
-                                    ui.label(
-                                        RichText::new(badge)
-                                            .size(10.5)
-                                            .color(pal.bubble_in_meta)
-                                            .italics(),
-                                    );
+                                    ui.add_space(2.0);
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        if let Some(act) =
+                                            render_reactions(ui, msg, pal, emoji_textures)
+                                        {
+                                            reaction_action = Some(act);
+                                        }
+                                    });
                                 }
-                            }
+                                if !vanished {
+                                    if let Some(badge) = vanish_badge_label(vanish_remain) {
+                                        if show_timestamp && !has_sticker && !is_frameless_photo {
+                                            ui.add_space(1.0);
+                                        }
+                                        ui.label(
+                                            RichText::new(badge)
+                                                .size(10.5)
+                                                .color(pal.bubble_in_meta)
+                                                .italics(),
+                                        );
+                                    }
+                                }
+                            });
                         });
-                    });
-                if check_bubble_double_click_reply(
-                    ui,
-                    fr.response.rect,
-                    has_interactive_card,
-                    vanished,
-                ) {
-                    return Some(BubbleAction::Reply);
-                }
-                let hover_action = if !vanished && album.len() < 2 {
-                    render_hover_reaction_bar(
+                    if check_bubble_double_click_reply(
                         ui,
                         fr.response.rect,
-                        msg,
-                        idx,
-                        false,
-                        pal,
-                        emoji_textures,
-                    )
-                } else {
-                    None
-                };
-                reaction_action
-                    .or(quote_action)
-                    .or(sender_action)
-                    .or(card_action)
-                    .or(hover_action)
-                    // Album tiles open their own menus; a row-wide one would target photo 1.
-                    .or_else(|| {
-                        if album.len() >= 2 {
-                            None
-                        } else {
-                            bubble_context_menu(
-                                ui,
-                                &fr.response,
-                                msg,
-                                idx,
-                                pal,
-                                emoji_textures,
-                                has_interactive_card,
-                                display_sender,
-                                pending_translate,
-                            )
-                        }
-                    })
+                        has_interactive_card,
+                        vanished,
+                    ) {
+                        return Some(BubbleAction::Reply);
+                    }
+                    let hover_action = if !vanished && album.len() < 2 {
+                        render_hover_reaction_bar(
+                            ui,
+                            fr.response.rect,
+                            msg,
+                            idx,
+                            false,
+                            pal,
+                            emoji_textures,
+                        )
+                    } else {
+                        None
+                    };
+                    reaction_action
+                        .or(quote_action)
+                        .or(sender_action)
+                        .or(card_action)
+                        .or(hover_action)
+                        // Album tiles open their own menus; a row-wide one would target photo 1.
+                        .or_else(|| {
+                            if album.len() >= 2 {
+                                None
+                            } else {
+                                bubble_context_menu(
+                                    ui,
+                                    &fr.response,
+                                    msg,
+                                    idx,
+                                    pal,
+                                    emoji_textures,
+                                    has_interactive_card,
+                                    display_sender,
+                                    pending_translate,
+                                )
+                            }
+                        })
+                })
+                .inner
             })
             .inner
         })
@@ -1154,6 +1184,17 @@ pub(in crate::gui) fn open_bubble_context_menu(
     ctx.request_repaint();
 }
 
+/// Allocates nothing while comparing a `"{id}_{ts}"` composite cache key.
+fn eq_msg_key(composite: &str, id: &str, ts: i64) -> bool {
+    let Some(rest) = composite.strip_prefix(id) else {
+        return false;
+    };
+    let Some(ts_part) = rest.strip_prefix('_') else {
+        return false;
+    };
+    ts_part.parse::<i64>() == Ok(ts)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(in crate::gui) fn bubble_context_menu(
     ui: &mut egui::Ui,
@@ -1170,7 +1211,6 @@ pub(in crate::gui) fn bubble_context_menu(
     let open_time_key = Id::new(BUBBLE_CTX_OPEN_TIME_KEY);
     let translate_sub_key = Id::new(BUBBLE_TRANSLATE_SUB_KEY);
     let flyout_rect_key = Id::new(BUBBLE_FLYOUT_RECT_KEY);
-    let this_key = format!("{}_{}", msg.id, msg.ts);
 
     let (pointer_pos, secondary_clicked, current_time) = ui.ctx().input(|i| {
         (
@@ -1182,14 +1222,25 @@ pub(in crate::gui) fn bubble_context_menu(
         )
     });
     let in_bubble = pointer_pos.is_some_and(|p| bubble.rect.contains(p));
+    let active_menu: Option<(String, Pos2, usize)> = ui.ctx().data(|d| d.get_temp(ctx_menu_key));
+    if !secondary_clicked && active_menu.is_none() {
+        return None;
+    }
 
     if in_bubble && secondary_clicked {
         let click_pos = pointer_pos.unwrap_or(bubble.rect.left_top());
+        let this_key = format!("{}_{}", msg.id, msg.ts);
         open_bubble_context_menu(ui.ctx(), this_key.clone(), click_pos, idx, current_time);
+        let (_, menu_pos, _) = (this_key, click_pos, idx);
+        let _ = menu_pos;
     }
 
-    let active_menu: Option<(String, Pos2, usize)> = ui.ctx().data(|d| d.get_temp(ctx_menu_key));
-    let (_, menu_pos, _) = active_menu.filter(|(k, _, _)| k == &this_key)?;
+    let active_menu: Option<(String, Pos2, usize)> = if secondary_clicked && in_bubble {
+        ui.ctx().data(|d| d.get_temp(ctx_menu_key))
+    } else {
+        active_menu
+    };
+    let (_, menu_pos, _) = active_menu.filter(|(k, _, _)| eq_msg_key(k, &msg.id, msg.ts))?;
     let mut action = None;
     let mut close_menu = false;
 
@@ -1829,6 +1880,7 @@ pub(in crate::gui) fn resolve_quote_view(
 
 /// Quoted-message block with optional thumbnail fetching and `ResourceLru` protection.
 #[allow(clippy::too_many_arguments)]
+#[allow(dead_code)]
 pub(in crate::gui) fn render_quote_block_with_media(
     ui: &mut egui::Ui,
     msg: &ChatMessage,
@@ -1840,7 +1892,33 @@ pub(in crate::gui) fn render_quote_block_with_media(
     loading_stickers: Option<&mut HashSet<String>>,
     failed_stickers: Option<&HashMap<String, (u8, std::time::Instant)>>,
 ) -> Option<BubbleAction> {
-    let qv = resolve_quote_view(msg, quoted_target)?;
+    let resolved = resolve_quote_view(msg, quoted_target);
+    render_quote_block_with_media_resolved(
+        ui,
+        msg,
+        resolved.as_ref(),
+        pal,
+        outgoing,
+        max_w,
+        sticker_textures,
+        loading_stickers,
+        failed_stickers,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_quote_block_with_media_resolved(
+    ui: &mut egui::Ui,
+    msg: &ChatMessage,
+    qv_opt: Option<&ResolvedQuoteView>,
+    pal: &ThemePalette,
+    outgoing: bool,
+    max_w: f32,
+    sticker_textures: Option<&HashMap<String, TextureHandle>>,
+    loading_stickers: Option<&mut HashSet<String>>,
+    failed_stickers: Option<&HashMap<String, (u8, std::time::Instant)>>,
+) -> Option<BubbleAction> {
+    let qv = qv_opt?;
     let (_text_col, meta_col) = if outgoing {
         (pal.bubble_out_text, pal.bubble_out_meta)
     } else {
@@ -1857,7 +1935,7 @@ pub(in crate::gui) fn render_quote_block_with_media(
     let failed_ref = failed_stickers.unwrap_or(&empty_failed);
     let mut thumb_tex: Option<TextureHandle> = None;
     if let (Some((tkey, url)), Some(textures)) =
-        (quote_active_thumb_key(&qv, failed_ref), sticker_textures)
+        (quote_active_thumb_key(qv, failed_ref), sticker_textures)
     {
         if let Some(loading) = loading_stickers {
             crate::gui::queue_sticker_fetch(textures, loading, failed_ref, tkey.clone(), url);
@@ -1972,20 +2050,35 @@ pub(in crate::gui) fn render_hover_reaction_bar(
 ) -> Option<BubbleAction> {
     let hover_id = Id::new("active_hover_reaction_bubble");
     let hover_state_id = hover_id.with("state");
-    let modal_open = ui
-        .ctx()
-        .data(|d| d.get_temp::<bool>(Id::new("chat_overlay_modal_open")))
-        .unwrap_or(false);
-    // Suppress hover bar if any context menu is open
-    let ctx_menu_open: bool = ui.ctx().data(|d| {
-        d.get_temp::<(String, Pos2, usize)>(Id::new("active_bubble_context_menu"))
-            .is_some()
-    });
-    if ctx_menu_open || modal_open || ui.memory(|m| m.any_popup_open()) {
-        ui.ctx().data_mut(|d| {
-            d.remove::<String>(hover_id);
-            d.remove::<(String, Rect, u64)>(hover_state_id);
+    let (modal_open, ctx_menu_open, active_key): (bool, bool, Option<String>) =
+        ui.ctx().data(|d| {
+            (
+                d.get_temp::<bool>(Id::new("chat_overlay_modal_open"))
+                    .unwrap_or(false),
+                d.get_temp::<(String, Pos2, usize)>(Id::new("active_bubble_context_menu"))
+                    .is_some(),
+                d.get_temp::<String>(hover_id),
+            )
         });
+    if ctx_menu_open || modal_open || ui.memory(|m| m.any_popup_open()) {
+        if active_key.is_some() {
+            ui.ctx().data_mut(|d| {
+                d.remove::<String>(hover_id);
+                d.remove::<(String, Rect, u64)>(hover_state_id);
+            });
+        }
+        return None;
+    }
+
+    let pointer_pos = ui
+        .ctx()
+        .input(|i| i.pointer.hover_pos().or(i.pointer.interact_pos()));
+    let is_active_bubble = active_key
+        .as_deref()
+        .is_some_and(|k| eq_msg_key(k, &msg.id, msg.ts));
+    let near_bubble =
+        pointer_pos.is_some_and(|p| bubble_rect.expand2(Vec2::new(148.0, 56.0)).contains(p));
+    if !is_active_bubble && !near_bubble {
         return None;
     }
 
@@ -2036,13 +2129,9 @@ pub(in crate::gui) fn render_hover_reaction_bar(
     // The unified hover zone covers both the message bubble and the floating bar + 10px buffer
     let hover_zone = bubble_rect.union(bar_rect).expand2(Vec2::new(10.0, 10.0));
 
-    let msg_key = format!("{}_{}", msg.id, msg.ts);
     let bar_area_id = Id::new(("hover_reaction_bar", idx, msg.ts, &msg.id));
     let bar_layer_id = egui::LayerId::new(egui::Order::Foreground, bar_area_id);
 
-    let pointer_pos = ui
-        .ctx()
-        .input(|i| i.pointer.hover_pos().or(i.pointer.interact_pos()));
     let top_layer = pointer_pos.and_then(|p| ui.ctx().layer_id_at(p));
     let pointer_hits_chat = top_layer.is_none_or(|l| l == ui.layer_id());
     let pointer_hits_chat_or_bar =
@@ -2057,18 +2146,18 @@ pub(in crate::gui) fn render_hover_reaction_bar(
     // the bar vanished as soon as the pointer reached it.
     let frame_now = ui.ctx().cumulative_pass_nr();
     let active_state: Option<(String, Rect, u64)> = ui.ctx().data(|d| d.get_temp(hover_state_id));
-    let active_key: Option<String> = ui.ctx().data(|d| d.get_temp(hover_id));
 
     let pointer_on_other_bar = match (&active_state, pointer_pos) {
         (Some((key, rect, seen)), Some(p)) => {
-            key != &msg_key
+            !eq_msg_key(key, &msg.id, msg.ts)
                 && frame_now.saturating_sub(*seen) <= 2
                 && rect.expand2(Vec2::new(10.0, 10.0)).contains(p)
         }
         _ => false,
     };
 
-    let should_show = if active_key.as_deref() == Some(&msg_key) {
+    let mut cached_msg_key: Option<String> = None;
+    let should_show = if is_active_bubble {
         if in_hover_zone {
             true
         } else {
@@ -2079,8 +2168,9 @@ pub(in crate::gui) fn render_hover_reaction_bar(
             false
         }
     } else if in_bubble && !pointer_on_other_bar {
-        ui.ctx()
-            .data_mut(|d| d.insert_temp(hover_id, msg_key.clone()));
+        let mk = format!("{}_{}", msg.id, msg.ts);
+        ui.ctx().data_mut(|d| d.insert_temp(hover_id, mk.clone()));
+        cached_msg_key = Some(mk);
         true
     } else {
         false
@@ -2089,6 +2179,7 @@ pub(in crate::gui) fn render_hover_reaction_bar(
     if !should_show {
         return None;
     }
+    let msg_key = cached_msg_key.unwrap_or_else(|| format!("{}_{}", msg.id, msg.ts));
     ui.ctx()
         .data_mut(|d| d.insert_temp(hover_state_id, (msg_key.clone(), bar_rect, frame_now)));
 
@@ -2269,7 +2360,6 @@ pub(in crate::gui) fn render_reactions(
 
     // Clicking the summary pill opens the "who reacted" dialog.
     let mut action: Option<BubbleAction> = None;
-    ui.add_space(4.5);
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = Vec2::new(4.0, 2.0);
 
@@ -2325,8 +2415,8 @@ pub(in crate::gui) fn render_reactions(
                 let fr_resp = egui::Frame::none()
                     .fill(pal.surface_subtle)
                     .stroke(Stroke::new(1.0_f32, pal.border))
-                    .rounding(Rounding::same(RADIUS_PILL))
-                    .inner_margin(Margin::symmetric(7.0, 2.5))
+                    .rounding(Rounding::same(RADIUS_SM))
+                    .inner_margin(Margin::symmetric(5.0, 1.5))
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing = Vec2::new(2.0, 0.0);
@@ -2334,16 +2424,16 @@ pub(in crate::gui) fn render_reactions(
                                 let key = emoji_to_tex_key(emoji);
                                 if let Some(tex) = emoji_textures.get(key) {
                                     ui.add(
-                                        egui::Image::new(tex).fit_to_exact_size(Vec2::splat(14.0)),
+                                        egui::Image::new(tex).fit_to_exact_size(Vec2::splat(12.0)),
                                     );
                                 } else {
-                                    ui.label(RichText::new(emoji).size(12.5));
+                                    ui.label(RichText::new(emoji).size(11.5));
                                 }
                             }
                             ui.add_space(2.0);
                             ui.label(
                                 RichText::new(total.to_string())
-                                    .size(11.0)
+                                    .size(10.5)
                                     .color(pal.text_primary)
                                     .strong(),
                             );

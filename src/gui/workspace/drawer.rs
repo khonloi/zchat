@@ -33,202 +33,254 @@ impl ZaloGuiApp {
             if let Some((ref d_id, ref d_name, ref d_ava, d_is_group, d_msg_count, ref d_vanish)) =
                 *thread_meta
             {
-                let shared_photos: Vec<(String, String, String, String)> = self
-                    .threads
-                    .get(self.selected_thread_index)
-                    .map(|t| {
-                        t.messages
-                            .iter()
-                            .rev()
-                            .filter_map(|m| {
-                                let is_photo = is_zalo_photo_message(m)
-                                    || m.link_src.as_deref() == Some("Hình ảnh Zalo")
-                                    || m.text.trim() == "[Hình ảnh]"
-                                    || m.text.trim().starts_with("[Hình ảnh] ");
-                                if is_sticker_message(m).is_some() {
-                                    return None;
-                                }
-                                if !is_photo {
-                                    return None;
-                                }
-                                let thumb = photo_primary_url(m)
-                                    .or(m.link_thumb.as_deref())
-                                    .or(m.link_url.as_deref())
-                                    .filter(|u| !u.is_empty())?;
-                                let full = m.link_url.as_deref().unwrap_or(thumb).to_string();
-                                let title = m
-                                    .link_title
-                                    .clone()
-                                    .unwrap_or_else(|| "Hình ảnh đã chia sẻ".into());
-                                Some((
-                                    crate::gui::thumb_cache_key(thumb),
-                                    thumb.to_string(),
-                                    full,
-                                    title,
-                                ))
-                            })
-                            .take(40)
-                            .collect()
-                    })
-                    .unwrap_or_default();
+                let (shared_photos, shared_files, shared_links, pinned_msgs) =
+                    if let Some((c_id, c_gen, c_idx, photos, files, links, pins)) =
+                        &self.drawer_scan_cache
+                    {
+                        if *c_id == *d_id
+                            && *c_gen == self.threads_generation
+                            && *c_idx == self.selected_thread_index
+                        {
+                            (
+                                std::sync::Arc::clone(photos),
+                                std::sync::Arc::clone(files),
+                                std::sync::Arc::clone(links),
+                                std::sync::Arc::clone(pins),
+                            )
+                        } else {
+                            self.drawer_scan_cache = None;
+                            (
+                                std::sync::Arc::new(Vec::new()),
+                                std::sync::Arc::new(Vec::new()),
+                                std::sync::Arc::new(Vec::new()),
+                                std::sync::Arc::new(Vec::new()),
+                            )
+                        }
+                    } else {
+                        (
+                            std::sync::Arc::new(Vec::new()),
+                            std::sync::Arc::new(Vec::new()),
+                            std::sync::Arc::new(Vec::new()),
+                            std::sync::Arc::new(Vec::new()),
+                        )
+                    };
 
-                // Extract shared Files / Videos from messages
-                let shared_files: Vec<(
-                    String,
-                    String,
-                    String,
-                    &'static str,
-                    Color32,
-                    String,
-                    String,
-                )> = self
-                    .threads
-                    .get(self.selected_thread_index)
-                    .map(|t| {
-                        t.messages
-                            .iter()
-                            .rev()
-                            .filter_map(|m| {
-                                if !is_zalo_file_or_video_message(m) {
-                                    return None;
-                                }
-                                let url = m.link_url.as_deref().unwrap_or("").to_string();
-                                let fname = crate::chat::resolve_attachment_file_name(
-                                    m.link_title.as_deref(),
-                                    m.text.trim(),
-                                    &url,
-                                );
-                                let display_name = if fname.trim().is_empty() {
-                                    m.link_title
-                                        .clone()
-                                        .filter(|s| !s.trim().is_empty())
-                                        .unwrap_or_else(|| m.text.trim().to_string())
-                                } else {
-                                    fname
-                                };
-                                let lower = display_name.to_ascii_lowercase();
-                                let (badge, bcol, kind_lbl): (&'static str, Color32, &str) =
-                                    if lower.ends_with(".doc") || lower.ends_with(".docx") {
-                                        ("W", pal.file_badge_fg("word"), "Word")
-                                    } else if lower.ends_with(".xls")
-                                        || lower.ends_with(".xlsx")
-                                        || lower.ends_with(".csv")
-                                    {
-                                        ("X", pal.file_badge_fg("excel"), "Excel")
-                                    } else if lower.ends_with(".ppt") || lower.ends_with(".pptx") {
-                                        ("P", pal.file_badge_fg("powerpoint"), "PowerPoint")
-                                    } else if lower.ends_with(".pdf") {
-                                        ("PDF", pal.file_badge_fg("pdf"), "PDF")
-                                    } else if lower.ends_with(".mp4")
-                                        || lower.ends_with(".mov")
-                                        || lower.ends_with(".mkv")
-                                        || lower.ends_with(".webm")
-                                        || m.link_src.as_deref() == Some("Video Zalo")
-                                        || m.text.trim().starts_with("[Video]")
-                                    {
-                                        ("PLAY", pal.file_badge_fg("video"), "Video")
-                                    } else if lower.ends_with(".zip")
-                                        || lower.ends_with(".rar")
-                                        || lower.ends_with(".7z")
-                                    {
-                                        ("ZIP", pal.file_badge_fg("archive"), "Nén")
-                                    } else {
-                                        (lucide::FILE_TEXT, pal.file_badge_fg("other"), "Tập tin")
-                                    };
-                                let sub_lbl = m
-                                    .link_desc
-                                    .as_deref()
-                                    .filter(|s| !s.trim().is_empty() && s.len() < 24)
-                                    .map(str::to_string)
-                                    .unwrap_or_else(|| kind_lbl.to_string());
-                                Some((
-                                    m.id.clone(),
-                                    display_name,
-                                    url,
-                                    badge,
-                                    bcol,
-                                    sub_lbl,
-                                    m.time.clone(),
-                                ))
-                            })
-                            .take(30)
-                            .collect()
-                    })
-                    .unwrap_or_default();
-
-                let shared_links: Vec<(String, String, String, String)> = self
-                    .threads
-                    .get(self.selected_thread_index)
-                    .map(|t| {
-                        t.messages
-                            .iter()
-                            .rev()
-                            .filter_map(|m| {
-                                if is_sticker_message(m).is_some()
-                                    || is_zalo_photo_message(m)
-                                    || is_zalo_file_or_video_message(m)
-                                {
-                                    return None;
-                                }
-                                let raw_url = m
-                                    .link_url
-                                    .as_deref()
-                                    .filter(|u| {
-                                        u.starts_with("http://") || u.starts_with("https://")
+                let (shared_photos, shared_files, shared_links, pinned_msgs) = if self
+                    .drawer_scan_cache
+                    .is_some()
+                {
+                    (shared_photos, shared_files, shared_links, pinned_msgs)
+                } else {
+                    let photos = std::sync::Arc::new(
+                        self.threads
+                            .get(self.selected_thread_index)
+                            .map(|t| {
+                                t.messages
+                                    .iter()
+                                    .rev()
+                                    .filter_map(|m| {
+                                        let is_photo = is_zalo_photo_message(m)
+                                            || m.link_src.as_deref() == Some("Hình ảnh Zalo")
+                                            || m.text.trim() == "[Hình ảnh]"
+                                            || m.text.trim().starts_with("[Hình ảnh] ");
+                                        if is_sticker_message(m).is_some() || !is_photo {
+                                            return None;
+                                        }
+                                        let thumb = photo_primary_url(m)
+                                            .or(m.link_thumb.as_deref())
+                                            .or(m.link_url.as_deref())
+                                            .filter(|u| !u.is_empty())?;
+                                        let full =
+                                            m.link_url.as_deref().unwrap_or(thumb).to_string();
+                                        let title = m
+                                            .link_title
+                                            .clone()
+                                            .unwrap_or_else(|| "Hình ảnh đã chia sẻ".into());
+                                        Some((
+                                            crate::gui::thumb_cache_key(thumb),
+                                            thumb.to_string(),
+                                            full,
+                                            title,
+                                        ))
                                     })
-                                    .or_else(|| {
-                                        let txt = m.text.trim();
-                                        let pos =
-                                            txt.find("https://").or_else(|| txt.find("http://"))?;
-                                        let after = &txt[pos..];
-                                        let end =
-                                            after.find(char::is_whitespace).unwrap_or(after.len());
-                                        Some(&after[..end])
-                                    })?;
-                                if crate::chat::is_zalo_photo_cdn_url(raw_url) {
-                                    return None;
-                                }
-                                let domain = raw_url
-                                    .split("://")
-                                    .nth(1)
-                                    .unwrap_or(raw_url)
-                                    .split('/')
-                                    .next()
-                                    .unwrap_or("link")
-                                    .trim_start_matches("www.")
-                                    .to_string();
-                                let title = m
-                                    .link_title
-                                    .as_deref()
-                                    .filter(|s| !s.trim().is_empty())
-                                    .unwrap_or(raw_url)
-                                    .to_string();
-                                Some((title, raw_url.to_string(), domain, m.time.clone()))
+                                    .take(40)
+                                    .collect()
                             })
-                            .take(30)
-                            .collect()
-                    })
-                    .unwrap_or_default();
+                            .unwrap_or_default(),
+                    );
 
-                let pinned_msgs: Vec<(String, String, String, String)> = self
-                    .threads
-                    .get(self.selected_thread_index)
-                    .map(|t| {
-                        t.messages
-                            .iter()
-                            .rev()
-                            .filter(|m| m.is_pinned)
-                            .map(|m| {
-                                (
-                                    m.id.clone(),
-                                    m.sender.clone(),
-                                    m.text.clone(),
-                                    m.time.clone(),
-                                )
+                    let files = std::sync::Arc::new(
+                        self.threads
+                            .get(self.selected_thread_index)
+                            .map(|t| {
+                                t.messages
+                                    .iter()
+                                    .rev()
+                                    .filter_map(|m| {
+                                        if !is_zalo_file_or_video_message(m) {
+                                            return None;
+                                        }
+                                        let url = m.link_url.as_deref().unwrap_or("").to_string();
+                                        let fname = crate::chat::resolve_attachment_file_name(
+                                            m.link_title.as_deref(),
+                                            m.text.trim(),
+                                            &url,
+                                        );
+                                        let display_name = if fname.trim().is_empty() {
+                                            m.link_title
+                                                .clone()
+                                                .filter(|s| !s.trim().is_empty())
+                                                .unwrap_or_else(|| m.text.trim().to_string())
+                                        } else {
+                                            fname
+                                        };
+                                        let lower = display_name.to_ascii_lowercase();
+                                        let (badge, bcol, kind_lbl): (&'static str, Color32, &str) =
+                                            if lower.ends_with(".doc") || lower.ends_with(".docx") {
+                                                ("W", pal.file_badge_fg("word"), "Word")
+                                            } else if lower.ends_with(".xls")
+                                                || lower.ends_with(".xlsx")
+                                                || lower.ends_with(".csv")
+                                            {
+                                                ("X", pal.file_badge_fg("excel"), "Excel")
+                                            } else if lower.ends_with(".ppt")
+                                                || lower.ends_with(".pptx")
+                                            {
+                                                ("P", pal.file_badge_fg("powerpoint"), "PowerPoint")
+                                            } else if lower.ends_with(".pdf") {
+                                                ("PDF", pal.file_badge_fg("pdf"), "PDF")
+                                            } else if lower.ends_with(".mp4")
+                                                || lower.ends_with(".mov")
+                                                || lower.ends_with(".mkv")
+                                                || lower.ends_with(".webm")
+                                                || m.link_src.as_deref() == Some("Video Zalo")
+                                                || m.text.trim().starts_with("[Video]")
+                                            {
+                                                ("PLAY", pal.file_badge_fg("video"), "Video")
+                                            } else if lower.ends_with(".zip")
+                                                || lower.ends_with(".rar")
+                                                || lower.ends_with(".7z")
+                                            {
+                                                ("ZIP", pal.file_badge_fg("archive"), "Nén")
+                                            } else {
+                                                (
+                                                    lucide::FILE_TEXT,
+                                                    pal.file_badge_fg("other"),
+                                                    "Tập tin",
+                                                )
+                                            };
+                                        let sub_lbl = m
+                                            .link_desc
+                                            .as_deref()
+                                            .filter(|s| !s.trim().is_empty() && s.len() < 24)
+                                            .map(str::to_string)
+                                            .unwrap_or_else(|| kind_lbl.to_string());
+                                        Some((
+                                            m.id.clone(),
+                                            display_name,
+                                            url,
+                                            badge,
+                                            bcol,
+                                            sub_lbl,
+                                            m.time.clone(),
+                                        ))
+                                    })
+                                    .take(30)
+                                    .collect()
                             })
-                            .collect()
-                    })
-                    .unwrap_or_default();
+                            .unwrap_or_default(),
+                    );
+
+                    let links = std::sync::Arc::new(
+                        self.threads
+                            .get(self.selected_thread_index)
+                            .map(|t| {
+                                t.messages
+                                    .iter()
+                                    .rev()
+                                    .filter_map(|m| {
+                                        if is_sticker_message(m).is_some()
+                                            || is_zalo_photo_message(m)
+                                            || is_zalo_file_or_video_message(m)
+                                        {
+                                            return None;
+                                        }
+                                        let raw_url = m
+                                            .link_url
+                                            .as_deref()
+                                            .filter(|u| {
+                                                u.starts_with("http://")
+                                                    || u.starts_with("https://")
+                                            })
+                                            .or_else(|| {
+                                                let txt = m.text.trim();
+                                                let pos = txt
+                                                    .find("https://")
+                                                    .or_else(|| txt.find("http://"))?;
+                                                let after = &txt[pos..];
+                                                let end = after
+                                                    .find(char::is_whitespace)
+                                                    .unwrap_or(after.len());
+                                                Some(&after[..end])
+                                            })?;
+                                        if crate::chat::is_zalo_photo_cdn_url(raw_url) {
+                                            return None;
+                                        }
+                                        let domain = raw_url
+                                            .split("://")
+                                            .nth(1)
+                                            .unwrap_or(raw_url)
+                                            .split('/')
+                                            .next()
+                                            .unwrap_or("link")
+                                            .trim_start_matches("www.")
+                                            .to_string();
+                                        let title = m
+                                            .link_title
+                                            .as_deref()
+                                            .filter(|s| !s.trim().is_empty())
+                                            .unwrap_or(raw_url)
+                                            .to_string();
+                                        Some((title, raw_url.to_string(), domain, m.time.clone()))
+                                    })
+                                    .take(30)
+                                    .collect()
+                            })
+                            .unwrap_or_default(),
+                    );
+
+                    let pins = std::sync::Arc::new(
+                        self.threads
+                            .get(self.selected_thread_index)
+                            .map(|t| {
+                                t.messages
+                                    .iter()
+                                    .rev()
+                                    .filter(|m| m.is_pinned)
+                                    .map(|m| {
+                                        (
+                                            m.id.clone(),
+                                            m.sender.clone(),
+                                            m.text.clone(),
+                                            m.time.clone(),
+                                        )
+                                    })
+                                    .collect()
+                            })
+                            .unwrap_or_default(),
+                    );
+
+                    self.drawer_scan_cache = Some((
+                        d_id.clone(),
+                        self.threads_generation,
+                        self.selected_thread_index,
+                        std::sync::Arc::clone(&photos),
+                        std::sync::Arc::clone(&files),
+                        std::sync::Arc::clone(&links),
+                        std::sync::Arc::clone(&pins),
+                    ));
+                    (photos, files, links, pins)
+                };
 
                 let drawer_thread_muted = self
                     .threads
@@ -307,16 +359,25 @@ impl ZaloGuiApp {
                                 ui.ctx().data(|d| d.get_temp(rename_open_id)).unwrap_or(false);
 
                             ui.horizontal(|ui| {
-                                let max_name_w = (drawer_w - 68.0).max(100.0);
-                                let approx_w = (d_name.chars().count() as f32 * 7.8).min(max_name_w);
-                                let pad_left = ((drawer_w - approx_w - 34.0) * 0.5).max(12.0);
+                                let display_name = truncate_chars(d_name, 26);
+                                let name_font = FontId::new(15.0, semibold_family_for(ui));
+                                let exact_w = ui.fonts(|f| {
+                                    f.layout_no_wrap(
+                                        display_name.to_string(),
+                                        name_font.clone(),
+                                        pal.text_primary,
+                                    )
+                                    .size()
+                                    .x
+                                });
+                                let pad_left = ((ui.available_width() - exact_w) * 0.5).max(0.0);
                                 ui.add_space(pad_left);
                                 ui.add(
                                     egui::Label::new(
-                                        RichText::new(truncate_chars(d_name, 26))
+                                        RichText::new(display_name)
                                             .size(15.0)
                                             .color(pal.text_primary)
-                                            .strong(),
+                                            .family(semibold_family_for(ui)),
                                     )
                                     .truncate(),
                                 );
@@ -941,23 +1002,29 @@ impl ZaloGuiApp {
                                 }
 
                                 let q = self.group_member_search.trim().to_lowercase();
+                                let q_folded = crate::gui::fold_vn_search(&q);
                                 let filtered_members: Vec<&crate::chat::SidebarMember> =
                                     group_members
                                         .iter()
                                         .filter(|m| {
                                             q.is_empty()
-                                                || m.name.to_lowercase().contains(&q)
+                                                || crate::gui::matches_vn_query(
+                                                    &m.name,
+                                                    &q,
+                                                    &q_folded,
+                                                )
                                                 || m.id.contains(&q)
                                         })
                                         .collect();
 
-                                egui::ScrollArea::vertical()
-                                    .id_salt("info_drawer_members_scroll")
-                                    .max_height(200.0)
-                                    .auto_shrink([false, false])
-                                    .show(ui, |ui| {
-                                        ui.spacing_mut().item_spacing = Vec2::new(0.0, 5.0);
-                                        for m in filtered_members {
+                                ui.scope(|ui| {
+                                    ui.spacing_mut().item_spacing = Vec2::new(0.0, 5.0);
+                                    egui::ScrollArea::vertical()
+                                        .id_salt("info_drawer_members_scroll")
+                                        .max_height(200.0)
+                                        .auto_shrink([false, false])
+                                        .show_rows(ui, 26.0, filtered_members.len(), |ui, range| {
+                                            for &m in &filtered_members[range] {
                                             ui.horizontal(|ui| {
                                                 let (av_r, _) = ui.allocate_exact_size(
                                                     Vec2::new(26.0, 26.0),
@@ -1059,7 +1126,8 @@ impl ZaloGuiApp {
                                                 );
                                             });
                                         }
-                                    });
+                                        });
+                                });
                             }
                             }
                         });
@@ -1218,7 +1286,7 @@ impl ZaloGuiApp {
                         .cloned()
                         .unwrap_or_default();
                     let ws_resp = egui::Frame::none()
-                        .inner_margin(Margin::symmetric(16.0, 14.0))
+                        .inner_margin(Margin::symmetric(16.0, 12.0))
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
                                 ui.label(
@@ -1494,7 +1562,7 @@ impl ZaloGuiApp {
                                 let add_clicked = ui
                                     .add(
                                         egui::Button::new(
-                                            RichText::new("＋")
+                                            RichText::new(lucide::PLUS)
                                                 .size(13.0)
                                                 .color(pal.primary_hover),
                                         )
@@ -1578,35 +1646,99 @@ impl ZaloGuiApp {
                                         .color(pal.text_primary)
                                         .strong(),
                                 );
-                                let lower_kws: Vec<String> =
-                                    kws.iter().map(|k| k.to_lowercase()).collect();
-                                let hits: Vec<(String, String, String, String)> = self
-                                    .threads
-                                    .iter()
-                                    .find(|t| t.id == ws_id)
-                                    .map(|t| {
-                                        t.messages
+                                let kws_hash = {
+                                    use std::hash::{Hash, Hasher};
+                                    let mut h = std::collections::hash_map::DefaultHasher::new();
+                                    kws.hash(&mut h);
+                                    h.finish()
+                                };
+                                let hits = if let Some((c_id, c_gen, c_kh, cached_hits)) =
+                                    &self.drawer_watch_hits_cache
+                                {
+                                    if *c_id == ws_id
+                                        && *c_gen == self.threads_generation
+                                        && *c_kh == kws_hash
+                                    {
+                                        std::sync::Arc::clone(cached_hits)
+                                    } else {
+                                        let lower_kws: Vec<String> =
+                                            kws.iter().map(|k| k.to_lowercase()).collect();
+                                        let computed = std::sync::Arc::new(
+                                            self.threads
+                                                .iter()
+                                                .find(|t| t.id == ws_id)
+                                                .map(|t| {
+                                                    t.messages
+                                                        .iter()
+                                                        .rev()
+                                                        .filter(|m| {
+                                                            let hay = m.text.to_lowercase();
+                                                            !hay.is_empty()
+                                                                && lower_kws.iter().any(|k| {
+                                                                    !k.is_empty()
+                                                                        && hay.contains(k)
+                                                                })
+                                                        })
+                                                        .take(10)
+                                                        .map(|m| {
+                                                            (
+                                                                m.id.clone(),
+                                                                m.sender.clone(),
+                                                                m.time.clone(),
+                                                                m.text.clone(),
+                                                            )
+                                                        })
+                                                        .collect()
+                                                })
+                                                .unwrap_or_default(),
+                                        );
+                                        self.drawer_watch_hits_cache = Some((
+                                            ws_id.clone(),
+                                            self.threads_generation,
+                                            kws_hash,
+                                            std::sync::Arc::clone(&computed),
+                                        ));
+                                        computed
+                                    }
+                                } else {
+                                    let lower_kws: Vec<String> =
+                                        kws.iter().map(|k| k.to_lowercase()).collect();
+                                    let computed = std::sync::Arc::new(
+                                        self.threads
                                             .iter()
-                                            .rev()
-                                            .filter(|m| {
-                                                let hay = m.text.to_lowercase();
-                                                !hay.is_empty()
-                                                    && lower_kws.iter().any(|k| {
-                                                        !k.is_empty() && hay.contains(k)
+                                            .find(|t| t.id == ws_id)
+                                            .map(|t| {
+                                                t.messages
+                                                    .iter()
+                                                    .rev()
+                                                    .filter(|m| {
+                                                        let hay = m.text.to_lowercase();
+                                                        !hay.is_empty()
+                                                            && lower_kws.iter().any(|k| {
+                                                                !k.is_empty() && hay.contains(k)
+                                                            })
                                                     })
+                                                    .take(10)
+                                                    .map(|m| {
+                                                        (
+                                                            m.id.clone(),
+                                                            m.sender.clone(),
+                                                            m.time.clone(),
+                                                            m.text.clone(),
+                                                        )
+                                                    })
+                                                    .collect()
                                             })
-                                            .take(10)
-                                            .map(|m| {
-                                                (
-                                                    m.id.clone(),
-                                                    m.sender.clone(),
-                                                    m.time.clone(),
-                                                    m.text.clone(),
-                                                )
-                                            })
-                                            .collect()
-                                    })
-                                    .unwrap_or_default();
+                                            .unwrap_or_default(),
+                                    );
+                                    self.drawer_watch_hits_cache = Some((
+                                        ws_id.clone(),
+                                        self.threads_generation,
+                                        kws_hash,
+                                        std::sync::Arc::clone(&computed),
+                                    ));
+                                    computed
+                                };
                                 if hits.is_empty() {
                                     ui.label(
                                         RichText::new("Chưa có tin nào khớp từ khóa.")
@@ -1614,7 +1746,7 @@ impl ZaloGuiApp {
                                             .color(pal.text_muted),
                                     );
                                 } else {
-                                    for (mid, sender, mtime, mtext) in hits {
+                                    for (mid, sender, mtime, mtext) in hits.iter() {
                                         let preview: String = if mtext.chars().count() > 48
                                         {
                                             let s: String =
@@ -1641,7 +1773,8 @@ impl ZaloGuiApp {
                                             .on_hover_text("Nhảy tới tin nhắn")
                                             .clicked()
                                         {
-                                            self.group_jump_pending = Some((ws_id.clone(), mid));
+                                            self.group_jump_pending =
+                                                Some((ws_id.clone(), mid.clone()));
                                         }
                                     }
                                 }
@@ -1764,18 +1897,20 @@ impl ZaloGuiApp {
                                         ui.horizontal(|ui| {
                                             ui.spacing_mut().item_spacing.x = gap;
                                             for (tkey, thumb_u, full_u, ptitle) in chunk {
-                                                queue_sticker_fetch(
-                                                    &self.sticker_textures,
-                                                    &mut self.loading_stickers,
-                                                    &self.failed_stickers,
-                                                    tkey.clone(),
-                                                    thumb_u.clone(),
-                                                );
                                                 let (cell_r, cell_resp) = ui
                                                     .allocate_exact_size(
                                                         Vec2::splat(cell_sz),
                                                         Sense::click(),
                                                     );
+                                                if ui.is_rect_visible(cell_r) {
+                                                    queue_sticker_fetch(
+                                                        &self.sticker_textures,
+                                                        &mut self.loading_stickers,
+                                                        &self.failed_stickers,
+                                                        tkey.clone(),
+                                                        thumb_u.clone(),
+                                                    );
+                                                }
                                                 ui.painter().rect_filled(
                                                     cell_r,
                                                     Rounding::same(6.0),

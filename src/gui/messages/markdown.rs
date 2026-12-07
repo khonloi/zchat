@@ -13,6 +13,127 @@ pub(in crate::gui) fn strip_markdown_syntax_for_width(s: &str) -> String {
         .replace("~~", "")
         .replace('`', "")
 }
+
+/// Bounded thread-local LRU-like cache eliminating redundant per-frame Markdown parsing,
+/// UTF-16 mention extraction, and throwaway width measurement layouts.
+struct MdParseCache {
+    blocks: HashMap<u64, std::sync::Arc<Vec<MdBlock>>>,
+    runs: HashMap<(u64, u64, bool), std::sync::Arc<Vec<InlineMdRun>>>,
+    mentions: HashMap<(u64, u64), Option<Vec<String>>>,
+    widths: HashMap<(u64, i32, i32), f32>,
+    link_meta_keys: HashMap<String, String>,
+}
+
+impl MdParseCache {
+    fn new() -> Self {
+        Self {
+            blocks: HashMap::with_capacity(256),
+            runs: HashMap::with_capacity(512),
+            mentions: HashMap::with_capacity(256),
+            widths: HashMap::with_capacity(512),
+            link_meta_keys: HashMap::with_capacity(128),
+        }
+    }
+}
+
+thread_local! {
+    static MD_PARSE_CACHE: std::cell::RefCell<MdParseCache> =
+        std::cell::RefCell::new(MdParseCache::new());
+}
+
+fn hash_str(s: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    s.hash(&mut h);
+    h.finish()
+}
+
+fn current_mention_names_hash() -> u64 {
+    use std::hash::{Hash, Hasher};
+    MENTION_NAMES.with(|cell| match &*cell.borrow() {
+        None => 0,
+        Some(names) => {
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            names.len().hash(&mut h);
+            for n in names {
+                n.hash(&mut h);
+            }
+            h.finish().max(1)
+        }
+    })
+}
+
+/// Cached `split_md_blocks` preserving exact AST output without per-frame allocations.
+fn cached_split_md_blocks(raw: &str) -> std::sync::Arc<Vec<MdBlock>> {
+    let key = hash_str(raw);
+    MD_PARSE_CACHE.with(|cell| {
+        let mut cache = cell.borrow_mut();
+        if let Some(hit) = cache.blocks.get(&key) {
+            return std::sync::Arc::clone(hit);
+        }
+        let parsed = std::sync::Arc::new(split_md_blocks(raw));
+        if cache.blocks.len() >= 512 {
+            cache.blocks.clear();
+        }
+        cache.blocks.insert(key, std::sync::Arc::clone(&parsed));
+        parsed
+    })
+}
+
+/// Cached `parse_inline_md_runs` keyed by `(text_hash, mentions_hash, zalo_bold)`.
+fn cached_parse_inline_md_runs(text: &str, zalo_bold: bool) -> std::sync::Arc<Vec<InlineMdRun>> {
+    let key = (hash_str(text), current_mention_names_hash(), zalo_bold);
+    MD_PARSE_CACHE.with(|cell| {
+        let mut cache = cell.borrow_mut();
+        if let Some(hit) = cache.runs.get(&key) {
+            return std::sync::Arc::clone(hit);
+        }
+        let parsed = std::sync::Arc::new(parse_inline_md_runs(text, zalo_bold));
+        if cache.runs.len() >= 1024 {
+            cache.runs.clear();
+        }
+        cache.runs.insert(key, std::sync::Arc::clone(&parsed));
+        parsed
+    })
+}
+
+/// Measure stripped plain width for bubble sizing, reusing cached pixel width across frames.
+pub(in crate::gui) fn cached_markdown_width_px(
+    ui: &egui::Ui,
+    raw: &str,
+    font_size: f32,
+    max_width: f32,
+) -> f32 {
+    let max_w_half = (max_width * 2.0).round() as i32;
+    let ppp_pct = (ui.ctx().pixels_per_point() * 100.0).round() as i32;
+    let key = (
+        hash_str(raw),
+        max_w_half,
+        ppp_pct ^ ((font_size * 10.0) as i32),
+    );
+    if let Some(w) = MD_PARSE_CACHE.with(|c| c.borrow().widths.get(&key).copied()) {
+        return w;
+    }
+    let clean = strip_markdown_syntax_for_width(raw);
+    let w = ui.fonts(|f| {
+        f.layout(
+            clean,
+            FontId::proportional(font_size),
+            Color32::WHITE,
+            max_width,
+        )
+        .size()
+        .x
+    });
+    MD_PARSE_CACHE.with(|c| {
+        let mut cache = c.borrow_mut();
+        if cache.widths.len() >= 1024 {
+            cache.widths.clear();
+        }
+        cache.widths.insert(key, w);
+    });
+    w
+}
 /// Pure markdown helpers (không cần egui::Ui → test được bằng cargo test).
 #[derive(Debug, Clone, PartialEq)]
 pub(in crate::gui) enum MdBlock {
@@ -316,13 +437,35 @@ pub(in crate::gui) fn mention_names(msg: &ChatMessage, text: &str) -> Option<Vec
     Some(names)
 }
 
-/// Render `f` with the tagged names of `msg` available to the inline parser.
+/// Render `f` with the tagged names of `msg` available to the inline parser (cached per message).
 pub(in crate::gui) fn with_mention_names<R>(
     msg: &ChatMessage,
     text: &str,
     f: impl FnOnce() -> R,
 ) -> R {
-    let names = mention_names(msg, text);
+    use std::hash::{Hash, Hasher};
+    let wire_sig = {
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        if let Some(raw) = msg.wire_ref.fields.get("mentions") {
+            raw.to_string().hash(&mut h);
+        } else if let Some(rs) = msg.reply_to_sender.as_deref() {
+            rs.hash(&mut h);
+        }
+        h.finish()
+    };
+    let key = (hash_str(text), wire_sig);
+    let names = MD_PARSE_CACHE.with(|cell| {
+        let mut cache = cell.borrow_mut();
+        if let Some(hit) = cache.mentions.get(&key) {
+            return hit.clone();
+        }
+        let computed = mention_names(msg, text);
+        if cache.mentions.len() >= 512 {
+            cache.mentions.clear();
+        }
+        cache.mentions.insert(key, computed.clone());
+        computed
+    });
     MENTION_NAMES.with(|m| *m.borrow_mut() = names);
     let out = f();
     MENTION_NAMES.with(|m| *m.borrow_mut() = None);
@@ -707,26 +850,22 @@ pub(in crate::gui) fn render_markdown_inline_rich_opts(
     pal: &ThemePalette,
     zalo_bold: bool,
 ) -> Option<String> {
-    let runs = parse_inline_md_runs(text, zalo_bold);
-    let links: Vec<&str> = runs
-        .iter()
-        .filter_map(|r| match r {
+    let runs = cached_parse_inline_md_runs(text, zalo_bold);
+    let has_links = runs.iter().any(|r| {
+        matches!(
+            r,
             InlineMdRun::Link { url, .. }
-                if url.starts_with("http://") || url.starts_with("https://") =>
-            {
-                Some(url.as_str())
-            }
-            _ => None,
-        })
-        .collect();
+                if url.starts_with("http://") || url.starts_with("https://")
+        )
+    });
     let has_clickable_mention = runs
         .iter()
         .any(|r| matches!(r, InlineMdRun::Mention(s) if !is_all_mention(s)));
 
     let sb_fam = semibold_family_for(ui);
-    if links.is_empty() && !has_clickable_mention {
+    if !has_links && !has_clickable_mention {
         let mut job = egui::text::LayoutJob::default();
-        for run in &runs {
+        for run in runs.iter() {
             append_md_run_to_job(&mut job, run, base_size, base_color, pal, &sb_fam);
         }
         ui.add(egui::Label::new(job).wrap());
@@ -737,7 +876,7 @@ pub(in crate::gui) fn render_markdown_inline_rich_opts(
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
         let mut chunk = egui::text::LayoutJob::default();
-        for run in &runs {
+        for run in runs.iter() {
             match run {
                 InlineMdRun::Link { label, url } => {
                     if !chunk.is_empty() {
@@ -841,16 +980,17 @@ pub(in crate::gui) fn render_chat_markdown_block_opts(
         return None;
     }
     let mut clicked_mention: Option<String> = None;
-    for block in split_md_blocks(raw) {
+    let blocks = cached_split_md_blocks(raw);
+    for block in blocks.iter() {
         match block {
-            MdBlock::Code { lang, body } => render_code_block(ui, &lang, &body, pal),
+            MdBlock::Code { lang, body } => render_code_block(ui, lang, body, pal),
             MdBlock::Table { headers, rows } => {
-                if let Some(m) = render_md_table(ui, &headers, &rows, text_col, pal, zalo_bold) {
+                if let Some(m) = render_md_table(ui, headers, rows, text_col, pal, zalo_bold) {
                     clicked_mention = Some(m);
                 }
             }
             MdBlock::Lines(lines) => {
-                for line in &lines {
+                for line in lines {
                     let trimmed = line.trim_end();
                     let t_start = trimmed.trim_start();
                     let line_hit = if let Some(h3) = t_start.strip_prefix("### ") {
@@ -1562,7 +1702,18 @@ pub(in crate::gui) fn render_message_body(
             })
             .unwrap_or(false);
     if needs_meta_enrich {
-        let meta_key = format!("linkmeta_{}", crate::crypto::md5_hex(&url));
+        let meta_key = MD_PARSE_CACHE.with(|cell| {
+            let mut cache = cell.borrow_mut();
+            if let Some(cached) = cache.link_meta_keys.get(&url) {
+                return cached.clone();
+            }
+            let computed = format!("linkmeta_{}", crate::crypto::md5_hex(&url));
+            if cache.link_meta_keys.len() >= 512 {
+                cache.link_meta_keys.clear();
+            }
+            cache.link_meta_keys.insert(url.clone(), computed.clone());
+            computed
+        });
         if loading_stickers.insert(meta_key) {
             if let Some(tx) = WORKER_TX.get() {
                 let _ = tx.send(WorkerCmd::ParseLinkPreview { url: url.clone() });

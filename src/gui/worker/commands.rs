@@ -191,6 +191,15 @@ pub enum WorkerCmd {
         uin: String,
         threads: Vec<Thread>,
     },
+    /// Persist only dirty threads incrementally (avoids cloning all conversations per event).
+    PersistDirtyThreads {
+        uin: String,
+        threads: Vec<Thread>,
+    },
+    /// Force-flush any buffered JSON thread cache snapshot before account switch or quit.
+    FlushPersistedThreads {
+        uin: String,
+    },
     CheckForUpdates {
         silent: bool,
     },

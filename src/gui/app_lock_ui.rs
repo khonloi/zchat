@@ -284,7 +284,7 @@ fn evaluate_confirm_field_status(
         }
     } else if new_ok && new_val == confirm_val {
         FieldStatus {
-            text: "✓ Khớp mã khoá".to_string(),
+            text: format!("{} Khớp mã khoá", super::theme::lucide::CHECK),
             tone: ValidationTone::Ok,
         }
     } else if new_val == confirm_val {

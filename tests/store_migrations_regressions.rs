@@ -313,3 +313,57 @@ fn chunked_in_queries_and_due_filters_and_bridge_prune() {
     assert!(!store.bridge_sent_has("old_k"));
     assert!(store.bridge_sent_has("fresh_k"));
 }
+
+#[test]
+fn v5_skips_noop_updates_and_preserves_fts_and_indexes() {
+    let mut store = MessageStore::open(":memory:").unwrap();
+    let idx_threads: i64 = store
+        .conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='idx_threads_last_ts'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let idx_msgs: i64 = store
+        .conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='idx_messages_ts'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(idx_threads, 1);
+    assert_eq!(idx_msgs, 1);
+
+    let msg = StoredMessage {
+        msg_id: "m_v5_1".to_string(),
+        thread_id: "t1".to_string(),
+        sender_id: "u1".to_string(),
+        sender_name: "Minh".to_string(),
+        text: "Bao cao hieu nang v5".to_string(),
+        msg_type: "webchat".to_string(),
+        ts: 1_700_000_000_000,
+        is_outgoing: false,
+        raw_json: r#"{"reactions":[]}"#.to_string(),
+    };
+    assert!(store.upsert_message(&msg).unwrap());
+
+    // Identical re-upsert must execute zero row updates.
+    let before_noop = store.conn.total_changes();
+    assert!(!store.upsert_message(&msg).unwrap());
+    assert_eq!(store.conn.total_changes(), before_noop);
+
+    // Changing only raw_json must update the row without firing FTS delete+insert.
+    let mut reaction_only = msg.clone();
+    reaction_only.raw_json = r#"{"reactions":["❤️"]}"#.to_string();
+    let before_react = store.conn.total_changes();
+    assert!(!store.upsert_message(&reaction_only).unwrap());
+    assert_eq!(store.conn.total_changes() - before_react, 1);
+
+    // Text update (e.g. recall prefix) must re-index FTS5 cleanly.
+    let mut recalled = reaction_only.clone();
+    recalled.text = "[Đã thu hồi] Bao cao hieu nang v5".to_string();
+    assert!(!store.upsert_message(&recalled).unwrap());
+    assert_eq!(store.search_messages("hieu nang", 10).unwrap().len(), 1);
+}

@@ -1,5 +1,4 @@
 use std::collections::{HashMap, HashSet};
-use std::time::Duration;
 
 use eframe::egui::{
     self, Align, Color32, CursorIcon, FontId, Id, Key, Layout, Margin, Pos2, Rect, RichText,
@@ -494,16 +493,13 @@ pub(in crate::gui) fn is_clipboard_paste_triggered(ctx: &egui::Context) -> bool 
         extern "system" {
             fn GetAsyncKeyState(v_key: i32) -> i16;
         }
-        let (down, modifier_held) = unsafe {
+        let down = unsafe {
             let ctrl = (GetAsyncKeyState(0x11) as u16 & 0x8000) != 0;
             let v_key = (GetAsyncKeyState(0x56) as u16 & 0x8000) != 0;
             let shift = (GetAsyncKeyState(0x10) as u16 & 0x8000) != 0;
             let ins = (GetAsyncKeyState(0x2D) as u16 & 0x8000) != 0;
-            ((ctrl && v_key) || (shift && ins), ctrl || shift)
+            (ctrl && v_key) || (shift && ins)
         };
-        if modifier_held {
-            ctx.request_repaint_after(Duration::from_millis(16));
-        }
         Some(down)
     };
 

@@ -416,12 +416,14 @@ pub(in crate::gui) async fn download_preview_bytes(
 
 /// Maximum pixel dimension for decoded GUI textures by key prefix.
 pub(crate) fn target_decode_max_dim(key: &str) -> u32 {
-    if key.starts_with("avt_") || key.starts_with("ava_") {
+    if key.starts_with("avt_") || key.starts_with("ava_") || key.starts_with("fava_") {
         128
+    } else if key.starts_with("pack_ic_") || key.starts_with("stk_") {
+        256
     } else if key.starts_with("hd_") {
         2048
     } else {
-        720
+        512
     }
 }
 

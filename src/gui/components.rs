@@ -303,6 +303,17 @@ pub(in crate::gui) fn titlebar_search_pill(
             FontId::proportional(FONT_XS),
             pal.text_muted,
         );
+    } else if rect.width() < 110.0 {
+        draw_icon_search(
+            ui.painter(),
+            rect.center(),
+            13.0,
+            if hovered {
+                pal.primary_hover
+            } else {
+                pal.text_muted
+            },
+        );
     } else {
         draw_icon_search(
             ui.painter(),
@@ -314,21 +325,33 @@ pub(in crate::gui) fn titlebar_search_pill(
                 pal.text_muted
             },
         );
-        ui.painter().text(
+        let kbd_w = 48.0;
+        let kbd_rect = Rect::from_min_max(
+            Pos2::new(rect.right() - kbd_w - 6.0, rect.center().y - 9.0),
+            Pos2::new(rect.right() - 6.0, rect.center().y + 9.0),
+        );
+        let label_clip = Rect::from_min_max(
+            Pos2::new(rect.left() + 26.0, rect.top()),
+            Pos2::new(
+                (kbd_rect.left() - 8.0).max(rect.left() + 28.0),
+                rect.bottom(),
+            ),
+        );
+        let label_txt = if rect.width() < 300.0 {
+            "Tìm kiếm…"
+        } else {
+            "Tìm hội thoại, liên hệ hoặc lệnh…"
+        };
+        ui.painter().with_clip_rect(label_clip).text(
             Pos2::new(rect.left() + 28.0, rect.center().y),
             egui::Align2::LEFT_CENTER,
-            "Tìm hội thoại, liên hệ hoặc lệnh…",
+            label_txt,
             FontId::proportional(FONT_SM),
             if hovered {
                 pal.text_secondary
             } else {
                 pal.text_muted
             },
-        );
-        let kbd_w = 48.0;
-        let kbd_rect = Rect::from_min_max(
-            Pos2::new(rect.right() - kbd_w - 6.0, rect.center().y - 9.0),
-            Pos2::new(rect.right() - 6.0, rect.center().y + 9.0),
         );
         ui.painter()
             .rect_filled(kbd_rect, Rounding::same(RADIUS_XS), pal.surface_subtle);
@@ -346,6 +369,13 @@ pub(in crate::gui) fn titlebar_search_pill(
         );
     }
 
+    if resp.has_focus() {
+        ui.painter().rect_stroke(
+            rect.expand(1.0),
+            Rounding::same(RADIUS_MD + 1.0),
+            Stroke::new(1.5_f32, pal.primary),
+        );
+    }
     resp.on_hover_cursor(CursorIcon::PointingHand)
         .on_hover_text("Tìm kiếm nhanh & chuyển hội thoại (Ctrl+K)")
 }
@@ -393,6 +423,13 @@ pub(in crate::gui) fn composer_send_button(
         );
     } else {
         draw_icon_send(ui.painter(), rect.center(), 15.5, fg);
+    }
+    if resp.has_focus() {
+        ui.painter().rect_stroke(
+            rect.expand(1.0),
+            Rounding::same(RADIUS_PILL),
+            Stroke::new(1.5_f32, pal.primary),
+        );
     }
     resp.on_hover_cursor(if can_send {
         CursorIcon::PointingHand
