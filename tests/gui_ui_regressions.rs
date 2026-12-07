@@ -10,10 +10,13 @@ use zalo_rust::gui::messages::{
     egui_paste_event_triggered, render_doc_card, AttachmentKind, BubbleAction, ClipboardPasteGate,
 };
 use zalo_rust::gui::modals::shell::{show_modal, ModalConfig};
-use zalo_rust::gui::theme::{contrast_ratio, ThemePalette};
+use zalo_rust::gui::theme::{
+    build_font_definitions, contrast_ratio, ThemePalette, TITLEBAR_H, WORKSPACE_HEADER_H,
+};
 use zalo_rust::gui::worker::stream_response_to_unique_file;
 use zalo_rust::gui::{
-    format_simple_tray_notification, push_thread_chat_notification, AppSettings, TrayBubbleMode,
+    format_simple_tray_notification, panel_header, push_thread_chat_notification, AppSettings,
+    TrayBubbleMode,
 };
 
 #[test]
@@ -417,6 +420,57 @@ fn modal_shell_clamps_within_480x360_viewport() {
     );
 }
 
+#[cfg(target_os = "windows")]
+#[test]
+fn win32_nccalcsize_preserves_zero_inset_and_clamps_maximized_to_work_area() {
+    use zalo_rust::gui::{compute_nccalcsize_client_rect, compute_nchittest_border, WinRect};
+
+    let work = WinRect {
+        left: 0,
+        top: 0,
+        right: 1920,
+        bottom: 1032,
+    };
+    let overhang = WinRect {
+        left: -8,
+        top: -8,
+        right: 1928,
+        bottom: 1040,
+    };
+    assert_eq!(
+        compute_nccalcsize_client_rect(overhang, Some(work), true),
+        work
+    );
+
+    let normal = WinRect {
+        left: 100,
+        top: 80,
+        right: 1120,
+        bottom: 780,
+    };
+    assert_eq!(
+        compute_nccalcsize_client_rect(normal, Some(work), false),
+        normal
+    );
+
+    // Top-right 38px caption button band stays clickable even on top/right edges.
+    assert_eq!(compute_nchittest_border(normal, 1118, 81, 6, 224, 38), None);
+    // Right edge below the 38px titlebar stays HTRIGHT (11).
+    assert_eq!(
+        compute_nchittest_border(normal, 1118, 300, 6, 224, 38),
+        Some(11)
+    );
+    // Top edge outside the caption buttons acts as HTTOP (12), left edge as HTLEFT (10).
+    assert_eq!(
+        compute_nchittest_border(normal, 400, 81, 6, 224, 38),
+        Some(12)
+    );
+    assert_eq!(
+        compute_nchittest_border(normal, 102, 300, 6, 224, 38),
+        Some(10)
+    );
+}
+
 #[test]
 fn doc_preview_card_renders_cleanly_in_light_and_dark_themes() {
     let ctx = egui::Context::default();
@@ -441,5 +495,60 @@ fn doc_preview_card_renders_cleanly_in_light_and_dark_themes() {
             });
         });
         assert!(!out.shapes.is_empty());
+    }
+}
+
+#[test]
+fn redesign_constants_and_light_palette_match_spec() {
+    assert_eq!(TITLEBAR_H, 36.0);
+    assert_eq!(WORKSPACE_HEADER_H, 56.0);
+    let settings_json = serde_json::to_value(AppSettings::default()).unwrap();
+    assert_eq!(settings_json["font_family"], "system");
+    let (canvas, card, primary) = ThemePalette::light().surface_and_primary_tokens();
+    assert_eq!(canvas, Color32::from_rgb(235, 240, 247));
+    assert_eq!(card, Color32::WHITE);
+    assert_eq!(primary, Color32::from_rgb(0, 104, 255));
+}
+
+#[test]
+fn panel_header_stays_pinned_to_56px_inside_large_central_panel() {
+    let ctx = egui::Context::default();
+    let pal = ThemePalette::light();
+    let mut measured: Option<Rect> = None;
+    let raw = egui::RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 800.0))),
+        ..Default::default()
+    };
+    let _ = ctx.run(raw, |ctx| {
+        egui::CentralPanel::default()
+            .frame(egui::Frame::none())
+            .show(ctx, |ui| {
+                let r = panel_header(ui, ui.available_width(), 18.0, &pal, |ui| {
+                    ui.label("Duy Đức");
+                });
+                measured = Some(r);
+            });
+    });
+    let hdr = measured.expect("panel_header rect recorded");
+    assert_eq!(hdr.height(), WORKSPACE_HEADER_H);
+    assert!(hdr.width() >= 1200.0, "unexpected width: {}", hdr.width());
+}
+
+#[test]
+fn system_font_definitions_load_bundled_fallback_and_lucide() {
+    for choice in ["system", "default", "bundled"] {
+        let defs = build_font_definitions(choice, false);
+        assert!(defs.font_data.contains_key("lucide_font"));
+        assert!(defs.font_data.contains_key("bundled_sans"));
+        assert!(defs.font_data.contains_key("bundled_sans_semibold"));
+        let prop = defs
+            .families
+            .get(&egui::FontFamily::Proportional)
+            .expect("proportional font family present");
+        assert!(prop.iter().any(|name| name == "lucide_font"));
+        assert!(prop.iter().any(|name| name == "bundled_sans"));
+        if choice != "bundled" && defs.font_data.contains_key("selected_font") {
+            assert_eq!(prop.first().map(String::as_str), Some("selected_font"));
+        }
     }
 }

@@ -456,7 +456,15 @@ pub(in crate::gui) fn render_chat_bubble(
                 } else {
                     Stroke::NONE
                 };
-                let rounding = Rounding::same(RADIUS_LG);
+                let rounding = if has_sticker || is_frameless_photo {
+                    Rounding::same(RADIUS_LG)
+                } else {
+                    crate::gui::components::grouped_bubble_rounding(
+                        true,
+                        prev_same_sender,
+                        next_same_sender,
+                    )
+                };
 
                 let mut card_action = None;
                 let mut quote_action = None;
@@ -522,7 +530,16 @@ pub(in crate::gui) fn render_chat_bubble(
                                 && !has_sticker
                                 && !is_frameless_photo
                             {
-                                ui.add_space(if has_interactive_card { 8.0 } else { 3.5 });
+                                let has_react_chip = msg.is_starred
+                                    || !msg.reactions.is_empty()
+                                    || !msg.reaction_summaries.is_empty();
+                                ui.add_space(if has_interactive_card {
+                                    8.0
+                                } else if has_react_chip {
+                                    4.5
+                                } else {
+                                    3.5
+                                });
                                 let (status_str, status_col) = match msg.delivery {
                                     crate::message_model::DeliveryState::Pending => (
                                         format!("{} · Đang gửi…", msg.time),
@@ -663,7 +680,15 @@ pub(in crate::gui) fn render_chat_bubble(
             } else {
                 Stroke::new(1.0_f32, pal.bubble_in_border)
             };
-            let rounding = Rounding::same(RADIUS_LG);
+            let rounding = if has_sticker || is_frameless_photo {
+                Rounding::same(RADIUS_LG)
+            } else {
+                crate::gui::components::grouped_bubble_rounding(
+                    false,
+                    prev_same_sender,
+                    next_same_sender,
+                )
+            };
 
             ui.vertical(|ui| {
                 ui.set_max_width(total_bubble_w);
@@ -744,7 +769,16 @@ pub(in crate::gui) fn render_chat_bubble(
                                 reaction_action = Some(act);
                             }
                             if show_timestamp && !has_sticker && !is_frameless_photo {
-                                ui.add_space(if has_interactive_card { 8.0 } else { 3.5 });
+                                let has_react_chip = msg.is_starred
+                                    || !msg.reactions.is_empty()
+                                    || !msg.reaction_summaries.is_empty();
+                                ui.add_space(if has_interactive_card {
+                                    8.0
+                                } else if has_react_chip {
+                                    4.5
+                                } else {
+                                    3.5
+                                });
                                 let ts = if msg.edited {
                                     format!("{} · (đã sửa)", msg.time)
                                 } else {
@@ -2211,7 +2245,7 @@ pub(in crate::gui) fn render_translation(ui: &mut egui::Ui, msg: &ChatMessage, p
     ui.add_space(4.0);
     ui.separator();
     ui.label(
-        RichText::new(format!("🌐 {tr}"))
+        RichText::new(format!("{} {tr}", lucide::GLOBE))
             .size(12.5)
             .color(pal.text_muted)
             .italics(),
@@ -2235,7 +2269,7 @@ pub(in crate::gui) fn render_reactions(
 
     // Clicking the summary pill opens the "who reacted" dialog.
     let mut action: Option<BubbleAction> = None;
-    ui.add_space(3.0);
+    ui.add_space(4.5);
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = Vec2::new(4.0, 2.0);
 
@@ -2292,7 +2326,7 @@ pub(in crate::gui) fn render_reactions(
                     .fill(pal.surface_subtle)
                     .stroke(Stroke::new(1.0_f32, pal.border))
                     .rounding(Rounding::same(RADIUS_PILL))
-                    .inner_margin(Margin::symmetric(8.0, 3.0))
+                    .inner_margin(Margin::symmetric(7.0, 2.5))
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing = Vec2::new(2.0, 0.0);
@@ -2300,7 +2334,7 @@ pub(in crate::gui) fn render_reactions(
                                 let key = emoji_to_tex_key(emoji);
                                 if let Some(tex) = emoji_textures.get(key) {
                                     ui.add(
-                                        egui::Image::new(tex).fit_to_exact_size(Vec2::splat(15.0)),
+                                        egui::Image::new(tex).fit_to_exact_size(Vec2::splat(14.0)),
                                     );
                                 } else {
                                     ui.label(RichText::new(emoji).size(12.5));

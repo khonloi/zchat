@@ -177,7 +177,7 @@ fn evaluate_current_field_status(mode: PasscodeMode, current: &str) -> FieldStat
                 }
             } else {
                 FieldStatus {
-                    text: "✓ Đủ 4 số".to_string(),
+                    text: format!("{} Đủ 4 số", lucide::CHECK),
                     tone: ValidationTone::Ok,
                 }
             }
@@ -195,7 +195,7 @@ fn evaluate_current_field_status(mode: PasscodeMode, current: &str) -> FieldStat
                 }
             } else {
                 FieldStatus {
-                    text: "✓ Đủ độ dài".to_string(),
+                    text: format!("{} Đủ độ dài", lucide::CHECK),
                     tone: ValidationTone::Ok,
                 }
             }
@@ -220,7 +220,7 @@ fn evaluate_new_field_status(mode: PasscodeMode, new_val: &str) -> FieldStatus {
                 }
             } else {
                 FieldStatus {
-                    text: "✓ Đủ 4 số".to_string(),
+                    text: format!("{} Đủ 4 số", lucide::CHECK),
                     tone: ValidationTone::Ok,
                 }
             }
@@ -238,7 +238,7 @@ fn evaluate_new_field_status(mode: PasscodeMode, new_val: &str) -> FieldStatus {
                 }
             } else {
                 FieldStatus {
-                    text: format!("✓ Hợp lệ ({len}/32)"),
+                    text: format!("{} Hợp lệ ({len}/32)", lucide::CHECK),
                     tone: ValidationTone::Ok,
                 }
             }
@@ -1441,7 +1441,8 @@ impl ZaloGuiApp {
                             egui::Frame::none()
                                 .fill(pal.bg_elevated)
                                 .stroke(Stroke::new(1.0_f32, pal.border))
-                                .rounding(Rounding::same(14.0))
+                                .rounding(Rounding::same(crate::gui::theme::RADIUS_MODAL))
+                                .shadow(pal.modal_shadow())
                                 .inner_margin(Margin::symmetric(26.0, 24.0))
                                 .show(ui, |ui| {
                                     ui.set_width(card_w);

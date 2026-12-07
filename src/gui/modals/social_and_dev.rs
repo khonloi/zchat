@@ -1,4 +1,5 @@
 use super::*;
+use crate::gui::components::{hairline_bottom, hairline_right, search_input, SearchInputOpts};
 
 impl crate::gui::ZaloGuiApp {
     pub(in crate::gui) fn render_dev_logs(&mut self, ui: &mut egui::Ui) {
@@ -144,185 +145,165 @@ impl crate::gui::ZaloGuiApp {
         egui::SidePanel::left("contacts_left_sidebar")
             .resizable(false)
             .exact_width(300.0)
-            .frame(
-                egui::Frame::none()
-                    .fill(pal.bg_sidebar)
-                    .stroke(Stroke::new(1.0_f32, pal.border))
-                    .inner_margin(Margin::symmetric(12.0, 14.0)),
-            )
+            .frame(egui::Frame::none().fill(pal.bg_sidebar))
             .show(ctx, |ui| {
-                // Search bar + Add friend / Create group buttons (matching Chat Sidebar header)
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    let sbox_w = (ui.available_width() - 74.0).max(120.0);
-                    let (sbox_rect, _) =
-                        ui.allocate_exact_size(Vec2::new(sbox_w, 32.0), Sense::hover());
-                    let has_q = !self.contacts_search_query.is_empty();
-                    ui.painter()
-                        .rect_filled(sbox_rect, Rounding::same(8.0), pal.bg_input);
-                    ui.painter().rect_stroke(
-                        sbox_rect,
-                        Rounding::same(8.0),
-                        Stroke::new(
-                            1.0_f32,
-                            if has_q {
-                                pal.primary.linear_multiply(0.65)
-                            } else {
-                                pal.border
-                            },
-                        ),
-                    );
-                    draw_icon_search(
-                        ui.painter(),
-                        Pos2::new(sbox_rect.left() + 15.0, sbox_rect.center().y),
-                        13.5,
-                        if has_q {
-                            pal.primary_hover
+                let sb_rect = ui.max_rect();
+                egui::Frame::none()
+                    .inner_margin(Margin::symmetric(12.0, 12.0))
+                    .show(ui, |ui| {
+                        // Search bar + Add friend / Create group buttons (matching Chat Sidebar header)
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            let sbox_w = (ui.available_width() - 74.0).max(120.0);
+                            let _ = search_input(
+                                ui,
+                                &mut self.contacts_search_query,
+                                pal,
+                                SearchInputOpts {
+                                    id: Id::new("contacts_sidebar_search"),
+                                    width: sbox_w,
+                                    height: 32.0,
+                                    hint: "Tìm kiếm",
+                                    tooltip: None,
+                                    clear_tooltip: "Xóa tìm kiếm",
+                                    is_ime_busy: self.ime_is_cjk
+                                        && (self.ime_active || self.ime_just_committed),
+                                },
+                            );
+
+                            let (add_r, add_resp) =
+                                ui.allocate_exact_size(Vec2::new(31.0, 32.0), Sense::click());
+                            if add_resp.hovered() {
+                                ui.painter().rect_filled(
+                                    add_r,
+                                    Rounding::same(RADIUS_MD),
+                                    pal.bg_hover,
+                                );
+                            }
+                            draw_icon_user_plus(
+                                ui.painter(),
+                                add_r.center(),
+                                16.5,
+                                if add_resp.hovered() {
+                                    pal.primary_hover
+                                } else {
+                                    pal.text_secondary
+                                },
+                            );
+                            if add_resp
+                                .on_hover_cursor(CursorIcon::PointingHand)
+                                .on_hover_text("Thêm bạn qua số điện thoại")
+                                .clicked()
+                            {
+                                self.phone_modal_open = true;
+                            }
+
+                            let (grp_r, grp_resp) =
+                                ui.allocate_exact_size(Vec2::new(31.0, 32.0), Sense::click());
+                            if grp_resp.hovered() {
+                                ui.painter()
+                                    .rect_filled(grp_r, Rounding::same(7.0), pal.bg_hover);
+                            }
+                            draw_icon_contacts(
+                                ui.painter(),
+                                grp_r.center(),
+                                16.5,
+                                if grp_resp.hovered() {
+                                    pal.primary_hover
+                                } else {
+                                    pal.text_secondary
+                                },
+                            );
+                            if grp_resp
+                                .on_hover_cursor(CursorIcon::PointingHand)
+                                .on_hover_text("Danh sách nhóm và cộng đồng")
+                                .clicked()
+                            {
+                                self.contacts_sub_tab = ContactsSubTab::Groups;
+                            }
+                        });
+
+                        ui.add_space(12.0);
+
+                        let active_row_bg = pal.bg_selected;
+                        let active_row_fg = if pal.is_dark {
+                            Color32::WHITE
                         } else {
-                            pal.text_muted
-                        },
-                    );
-                    let edit_min_x = sbox_rect.left() + 28.0;
-                    let edit_max_x = (sbox_rect.right() - 8.0).max(edit_min_x + 24.0);
-                    let edit_rect = Rect::from_min_max(
-                        Pos2::new(edit_min_x, sbox_rect.top() + 4.0),
-                        Pos2::new(edit_max_x, sbox_rect.bottom() - 4.0),
-                    );
-                    let mut edit_ui = ui.new_child(
-                        egui::UiBuilder::new()
-                            .max_rect(edit_rect)
-                            .layout(Layout::left_to_right(Align::Center)),
-                    );
-                    edit_ui.set_clip_rect(edit_rect.intersect(ui.clip_rect()));
-                    edit_ui.add(
-                        egui::TextEdit::singleline(&mut self.contacts_search_query)
-                            .id(Id::new("contacts_sidebar_search"))
-                            .frame(false)
-                            .clip_text(true)
-                            .hint_text("Tìm kiếm")
-                            .desired_width(edit_rect.width()),
-                    );
+                            pal.link_text
+                        };
 
-                    let (add_r, add_resp) =
-                        ui.allocate_exact_size(Vec2::new(31.0, 32.0), Sense::click());
-                    if add_resp.hovered() {
-                        ui.painter()
-                            .rect_filled(add_r, Rounding::same(7.0), pal.bg_hover);
-                    }
-                    draw_icon_user_plus(
-                        ui.painter(),
-                        add_r.center(),
-                        16.5,
-                        if add_resp.hovered() {
-                            pal.primary_hover
-                        } else {
-                            pal.text_secondary
-                        },
-                    );
-                    if add_resp
-                        .on_hover_cursor(CursorIcon::PointingHand)
-                        .on_hover_text("Thêm bạn qua số điện thoại")
-                        .clicked()
-                    {
-                        self.phone_modal_open = true;
-                    }
-
-                    let (grp_r, grp_resp) =
-                        ui.allocate_exact_size(Vec2::new(31.0, 32.0), Sense::click());
-                    if grp_resp.hovered() {
-                        ui.painter()
-                            .rect_filled(grp_r, Rounding::same(7.0), pal.bg_hover);
-                    }
-                    draw_icon_contacts(
-                        ui.painter(),
-                        grp_r.center(),
-                        16.5,
-                        if grp_resp.hovered() {
-                            pal.primary_hover
-                        } else {
-                            pal.text_secondary
-                        },
-                    );
-                    if grp_resp
-                        .on_hover_cursor(CursorIcon::PointingHand)
-                        .on_hover_text("Danh sách nhóm và cộng đồng")
-                        .clicked()
-                    {
-                        self.contacts_sub_tab = ContactsSubTab::Groups;
-                    }
-                });
-
-                ui.add_space(12.0);
-
-                let active_row_bg = pal.bg_selected;
-                let active_row_fg = if pal.is_dark {
-                    Color32::WHITE
-                } else {
-                    pal.link_text
-                };
-
-                for (tab, icon, label) in [
-                    (ContactsSubTab::Friends, lucide::USER, "Danh sách bạn bè"),
-                    (
-                        ContactsSubTab::Groups,
-                        lucide::USERS,
-                        "Danh sách nhóm và cộng đồng",
-                    ),
-                    (
-                        ContactsSubTab::FriendRequests,
-                        lucide::USER_PLUS,
-                        "Lời mời kết bạn",
-                    ),
-                    (
-                        ContactsSubTab::GroupInvites,
-                        lucide::USERS,
-                        "Lời mời vào nhóm và cộng đồng",
-                    ),
-                ] {
-                    let active = self.contacts_sub_tab == tab;
-                    let (row_r, row_resp) = ui
-                        .allocate_exact_size(Vec2::new(ui.available_width(), 44.0), Sense::click());
-                    if active {
-                        ui.painter()
-                            .rect_filled(row_r, Rounding::same(RADIUS_MD), active_row_bg);
-                    } else if row_resp.hovered() {
-                        ui.painter()
-                            .rect_filled(row_r, Rounding::same(RADIUS_MD), pal.bg_hover);
-                    }
-                    draw_lucide_icon(
-                        ui.painter(),
-                        Pos2::new(row_r.left() + 20.0, row_r.center().y),
-                        icon,
-                        17.0,
-                        if active {
-                            active_row_fg
-                        } else {
-                            pal.text_secondary
-                        },
-                    );
-                    ui.painter().text(
-                        Pos2::new(row_r.left() + 44.0, row_r.center().y),
-                        egui::Align2::LEFT_CENTER,
-                        label,
-                        FontId::new(
-                            13.5,
+                        for (tab, icon, label) in [
+                            (ContactsSubTab::Friends, lucide::USER, "Danh sách bạn bè"),
+                            (
+                                ContactsSubTab::Groups,
+                                lucide::USERS,
+                                "Danh sách nhóm và cộng đồng",
+                            ),
+                            (
+                                ContactsSubTab::FriendRequests,
+                                lucide::USER_PLUS,
+                                "Lời mời kết bạn",
+                            ),
+                            (
+                                ContactsSubTab::GroupInvites,
+                                lucide::USERS,
+                                "Lời mời vào nhóm và cộng đồng",
+                            ),
+                        ] {
+                            let active = self.contacts_sub_tab == tab;
+                            let (row_r, row_resp) = ui.allocate_exact_size(
+                                Vec2::new(ui.available_width(), 44.0),
+                                Sense::click(),
+                            );
                             if active {
-                                font_family_semibold()
-                            } else {
-                                egui::FontFamily::Proportional
-                            },
-                        ),
-                        if active {
-                            active_row_fg
-                        } else {
-                            pal.text_primary
-                        },
-                    );
-                    if row_resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
-                        self.contacts_sub_tab = tab;
-                    }
-                    ui.add_space(4.0);
-                }
+                                ui.painter().rect_filled(
+                                    row_r,
+                                    Rounding::same(RADIUS_MD),
+                                    active_row_bg,
+                                );
+                            } else if row_resp.hovered() {
+                                ui.painter().rect_filled(
+                                    row_r,
+                                    Rounding::same(RADIUS_MD),
+                                    pal.bg_hover,
+                                );
+                            }
+                            draw_lucide_icon(
+                                ui.painter(),
+                                Pos2::new(row_r.left() + 20.0, row_r.center().y),
+                                icon,
+                                17.0,
+                                if active {
+                                    active_row_fg
+                                } else {
+                                    pal.text_secondary
+                                },
+                            );
+                            ui.painter().text(
+                                Pos2::new(row_r.left() + 44.0, row_r.center().y),
+                                egui::Align2::LEFT_CENTER,
+                                label,
+                                FontId::new(
+                                    13.5,
+                                    if active {
+                                        font_family_semibold()
+                                    } else {
+                                        egui::FontFamily::Proportional
+                                    },
+                                ),
+                                if active {
+                                    active_row_fg
+                                } else {
+                                    pal.text_primary
+                                },
+                            );
+                            if row_resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                                self.contacts_sub_tab = tab;
+                            }
+                            ui.add_space(4.0);
+                        }
+                    });
+                hairline_right(ui.painter(), sb_rect, pal);
             });
 
         egui::CentralPanel::default()
@@ -337,15 +318,14 @@ impl crate::gui::ZaloGuiApp {
                     }
                 };
 
-                // Full-width Top Header Bar (stretches 100% across CentralPanel)
-                let (hdr_rect, _) =
-                    ui.allocate_exact_size(Vec2::new(ui.available_width(), 56.0), Sense::hover());
+                // Full-width Top Header Bar matching WORKSPACE_HEADER_H (56px)
+                let (hdr_rect, _) = ui.allocate_exact_size(
+                    Vec2::new(ui.available_width(), WORKSPACE_HEADER_H),
+                    Sense::hover(),
+                );
                 ui.painter()
                     .rect_filled(hdr_rect, Rounding::ZERO, pal.bg_sidebar);
-                ui.painter().line_segment(
-                    [hdr_rect.left_bottom(), hdr_rect.right_bottom()],
-                    Stroke::new(1.0_f32, pal.border),
-                );
+                hairline_bottom(ui.painter(), hdr_rect, pal);
                 draw_lucide_icon(
                     ui.painter(),
                     Pos2::new(hdr_rect.left() + 30.0, hdr_rect.center().y),
@@ -423,59 +403,27 @@ impl crate::gui::ZaloGuiApp {
                                                 ui.horizontal(|ui| {
                                                     ui.spacing_mut().item_spacing.x = 10.0;
                                                     let fb_w = 270.0_f32;
-                                                    let (fb_rect, _) = ui.allocate_exact_size(
-                                                        Vec2::new(fb_w, 34.0),
-                                                        Sense::hover(),
-                                                    );
-                                                    ui.painter().rect_filled(
-                                                        fb_rect,
-                                                        Rounding::same(8.0),
-                                                        pal.bg_input,
-                                                    );
-                                                    ui.painter().rect_stroke(
-                                                        fb_rect,
-                                                        Rounding::same(8.0),
-                                                        Stroke::new(1.0_f32, pal.border),
-                                                    );
-                                                    draw_icon_search(
-                                                        ui.painter(),
-                                                        Pos2::new(
-                                                            fb_rect.left() + 15.0,
-                                                            fb_rect.center().y,
-                                                        ),
-                                                        13.5,
-                                                        pal.text_muted,
-                                                    );
-                                                    let fb_min_x = fb_rect.left() + 29.0;
-                                                    let fb_max_x = (fb_rect.right() - 8.0)
-                                                        .max(fb_min_x + 24.0);
-                                                    let fb_edit = Rect::from_min_max(
-                                                        Pos2::new(fb_min_x, fb_rect.top() + 5.0),
-                                                        Pos2::new(fb_max_x, fb_rect.bottom() - 5.0),
-                                                    );
-                                                    let mut fb_ui = ui.new_child(
-                                                        egui::UiBuilder::new()
-                                                            .max_rect(fb_edit)
-                                                            .layout(Layout::left_to_right(
-                                                                Align::Center,
-                                                            )),
-                                                    );
-                                                    fb_ui.set_clip_rect(
-                                                        fb_edit.intersect(ui.clip_rect()),
-                                                    );
-                                                    fb_ui.add(
-                                                        egui::TextEdit::singleline(
-                                                            &mut self.contacts_search_query,
-                                                        )
-                                                        .id(Id::new("contacts_main_filter_input"))
-                                                        .frame(false)
-                                                        .clip_text(true)
-                                                        .hint_text(if want_group {
-                                                            "Tìm nhóm..."
-                                                        } else {
-                                                            "Tìm bạn..."
-                                                        })
-                                                        .desired_width(fb_edit.width()),
+                                                    let _ = search_input(
+                                                        ui,
+                                                        &mut self.contacts_search_query,
+                                                        pal,
+                                                        SearchInputOpts {
+                                                            id: Id::new(
+                                                                "contacts_main_filter_input",
+                                                            ),
+                                                            width: fb_w,
+                                                            height: 32.0,
+                                                            hint: if want_group {
+                                                                "Tìm nhóm..."
+                                                            } else {
+                                                                "Tìm bạn..."
+                                                            },
+                                                            tooltip: None,
+                                                            clear_tooltip: "Xóa tìm kiếm",
+                                                            is_ime_busy: self.ime_is_cjk
+                                                                && (self.ime_active
+                                                                    || self.ime_just_committed),
+                                                        },
                                                     );
 
                                                     for pill_txt in [
@@ -496,8 +444,8 @@ impl crate::gui::ZaloGuiApp {
                                                         )
                                                         .fill(pal.bg_input)
                                                         .stroke(Stroke::new(1.0_f32, pal.border))
-                                                        .rounding(Rounding::same(8.0))
-                                                        .min_size(Vec2::new(126.0, 34.0));
+                                                        .rounding(Rounding::same(RADIUS_MD))
+                                                        .min_size(Vec2::new(126.0, 32.0));
                                                         let _ = ui.add(btn);
                                                     }
                                                 });
@@ -554,11 +502,11 @@ impl crate::gui::ZaloGuiApp {
                                                         FontId::proportional(14.2),
                                                         pal.text_primary,
                                                     );
-                                                    ui.painter().text(
-                                                        Pos2::new(r.right() - 16.0, r.center().y),
-                                                        egui::Align2::RIGHT_CENTER,
-                                                        "•••",
-                                                        FontId::proportional(13.0),
+                                                    draw_lucide_icon(
+                                                        ui.painter(),
+                                                        Pos2::new(r.right() - 22.0, r.center().y),
+                                                        lucide::ELLIPSIS,
+                                                        15.0,
                                                         pal.text_muted,
                                                     );
                                                     ui.painter().line_segment(
@@ -651,253 +599,221 @@ impl crate::gui::ZaloGuiApp {
         egui::SidePanel::left("feed_friends_sidebar")
             .resizable(false)
             .exact_width(292.0)
-            .frame(
-                egui::Frame::none()
-                    .fill(pal.bg_sidebar)
-                    .stroke(Stroke::new(1.0_f32, pal.border))
-                    .inner_margin(Margin::symmetric(14.0, 14.0)),
-            )
+            .frame(egui::Frame::none().fill(pal.bg_sidebar))
             .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new("Tường nhà")
-                            .size(17.5)
-                            .color(pal.text_primary)
-                            .strong(),
-                    );
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let refresh_btn = egui::Button::new(
-                            RichText::new(format!("{} Làm mới", lucide::REFRESH))
-                                .size(12.0)
-                                .color(pal.text_primary),
-                        )
-                        .fill(pal.bg_elevated)
-                        .stroke(Stroke::new(1.0_f32, pal.border))
-                        .rounding(Rounding::same(8.0))
-                        .min_size(Vec2::new(82.0, 28.0));
+                let feed_sb_rect = ui.max_rect();
+                egui::Frame::none()
+                    .inner_margin(Margin::symmetric(12.0, 12.0))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new("Tường nhà")
+                                    .size(17.5)
+                                    .color(pal.text_primary)
+                                    .strong(),
+                            );
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                let refresh_btn = egui::Button::new(
+                                    RichText::new(format!("{} Làm mới", lucide::REFRESH))
+                                        .size(12.0)
+                                        .color(pal.text_primary),
+                                )
+                                .fill(pal.bg_elevated)
+                                .stroke(Stroke::new(1.0_f32, pal.border))
+                                .rounding(Rounding::same(RADIUS_MD))
+                                .min_size(Vec2::new(82.0, 28.0));
+                                if ui
+                                    .add_enabled(!self.feed_loading_timeline, refresh_btn)
+                                    .on_hover_cursor(CursorIcon::PointingHand)
+                                    .clicked()
+                                {
+                                    self.trigger_feed_timeline_load();
+                                }
+                            });
+                        });
+                        ui.add_space(10.0);
+
+                        // Unified Search bar (`RADIUS_MD = 8px`) matching Chat & Contacts sidebars
+                        let _ = search_input(
+                            ui,
+                            &mut self.feed_search_query,
+                            pal,
+                            SearchInputOpts {
+                                id: Id::new("feed_sidebar_search"),
+                                width: ui.available_width(),
+                                height: 32.0,
+                                hint: "Tìm kiếm bạn bè trên Nhật ký…",
+                                tooltip: None,
+                                clear_tooltip: "Xóa tìm kiếm",
+                                is_ime_busy: self.ime_is_cjk
+                                    && (self.ime_active || self.ime_just_committed),
+                            },
+                        );
+                        ui.add_space(10.0);
+
+                        let all_selected = self.feed_target_uid.is_empty();
+                        let all_btn = egui::Button::new(semibold_text(
+                            format!("{}  Nhật ký tất cả mọi người", lucide::GLOBE),
+                            12.8,
+                            if all_selected {
+                                pal.primary_fg
+                            } else {
+                                pal.text_primary
+                            },
+                        ))
+                        .fill(if all_selected {
+                            pal.primary
+                        } else {
+                            pal.bg_elevated
+                        })
+                        .stroke(if all_selected {
+                            Stroke::NONE
+                        } else {
+                            Stroke::new(1.0_f32, pal.border)
+                        })
+                        .rounding(Rounding::same(RADIUS_MD))
+                        .min_size(Vec2::new(ui.available_width(), 34.0));
                         if ui
-                            .add_enabled(!self.feed_loading_timeline, refresh_btn)
+                            .add(all_btn)
                             .on_hover_cursor(CursorIcon::PointingHand)
                             .clicked()
                         {
-                            self.trigger_feed_timeline_load();
+                            self.feed_target_uid.clear();
+                            self.feed_profile = None;
                         }
+
+                        ui.add_space(10.0);
+                        ui.separator();
+                        ui.add_space(6.0);
+                        ui.label(
+                            RichText::new(format!(
+                                "BẠN BÈ TRÊN TƯỜNG NHÀ ({})",
+                                self.feed_friend_profiles.len()
+                            ))
+                            .size(11.0)
+                            .color(pal.text_muted)
+                            .strong(),
+                        );
+                        ui.add_space(6.0);
+
+                        let q_low = self.feed_search_query.trim().to_lowercase();
+                        let q_fold = fold_vn_search(&q_low);
+                        let profiles_snap = self.feed_friend_profiles.clone();
+                        egui::ScrollArea::vertical()
+                            .id_salt("feed_friends_scroll")
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                ui.spacing_mut().item_spacing.y = 3.0;
+                                for prof in &profiles_snap {
+                                    let (resolved_name, resolved_ava) =
+                                        resolve_feed_author_identity(
+                                            &prof.uid,
+                                            &prof.display_name,
+                                            &prof.zalo_name,
+                                            &prof.avatar_url,
+                                            &self.user_uin,
+                                            &self.user_name,
+                                            self.user_avatar.as_deref(),
+                                            &profiles_snap,
+                                            &self.threads,
+                                            &self.group_members_map,
+                                        );
+                                    if !matches_vn_query(&resolved_name, &q_low, &q_fold)
+                                        && !matches_vn_query(&prof.status, &q_low, &q_fold)
+                                    {
+                                        continue;
+                                    }
+                                    let is_sel = self.feed_target_uid == prof.uid;
+                                    let (row_rect, row_resp) = ui.allocate_exact_size(
+                                        Vec2::new(ui.available_width(), 52.0),
+                                        Sense::click(),
+                                    );
+                                    if is_sel {
+                                        ui.painter().rect_filled(
+                                            row_rect,
+                                            Rounding::same(RADIUS_MD),
+                                            pal.bg_selected,
+                                        );
+                                        ui.painter().rect_stroke(
+                                            row_rect,
+                                            Rounding::same(RADIUS_MD),
+                                            Stroke::new(1.0_f32, pal.soft_stroke(pal.primary)),
+                                        );
+                                    } else if row_resp.hovered() {
+                                        ui.painter().rect_filled(
+                                            row_rect,
+                                            Rounding::same(RADIUS_MD),
+                                            pal.bg_hover,
+                                        );
+                                    }
+                                    let av_c =
+                                        Pos2::new(row_rect.left() + 26.0, row_rect.center().y);
+                                    paint_user_avatar(
+                                        ui.painter(),
+                                        av_c,
+                                        18.0,
+                                        &resolved_name,
+                                        false,
+                                        (!resolved_ava.is_empty()).then_some(resolved_ava.as_str()),
+                                        &self.sticker_textures,
+                                        &mut self.loading_stickers,
+                                    );
+                                    ui.painter().text(
+                                        Pos2::new(row_rect.left() + 52.0, row_rect.top() + 17.0),
+                                        egui::Align2::LEFT_CENTER,
+                                        truncate_chars(&resolved_name, 22),
+                                        FontId::proportional(13.2),
+                                        if is_sel && pal.is_dark {
+                                            Color32::WHITE
+                                        } else {
+                                            pal.text_primary
+                                        },
+                                    );
+                                    let sub_raw = prof.status.replace('\n', " ");
+                                    let sub_trim = sub_raw.trim();
+                                    let sub_line = if !sub_trim.is_empty() {
+                                        truncate_chars(sub_trim, 24).into_owned()
+                                    } else if !prof.sdob.is_empty() {
+                                        format!("Sinh nhật: {}", prof.sdob)
+                                    } else {
+                                        "Xem tường cá nhân".to_string()
+                                    };
+                                    ui.painter().text(
+                                        Pos2::new(row_rect.left() + 52.0, row_rect.top() + 36.0),
+                                        egui::Align2::LEFT_CENTER,
+                                        sub_line,
+                                        FontId::proportional(11.3),
+                                        if is_sel && pal.is_dark {
+                                            pal.text_primary
+                                        } else {
+                                            pal.text_secondary
+                                        },
+                                    );
+                                    if row_resp.on_hover_cursor(CursorIcon::PointingHand).clicked()
+                                    {
+                                        self.feed_target_uid = prof.uid.clone();
+                                        let mut resolved_prof = prof.clone();
+                                        resolved_prof.display_name = resolved_name;
+                                        resolved_prof.avatar_url = resolved_ava;
+                                        self.feed_profile = Some(resolved_prof);
+                                    }
+                                }
+                            });
                     });
-                });
-                ui.add_space(10.0);
-
-                // Search bar (matching Chat / Contacts sidebar search box)
-                let has_q = !self.feed_search_query.is_empty();
-                let (sbox_rect, _) =
-                    ui.allocate_exact_size(Vec2::new(ui.available_width(), 34.0), Sense::hover());
-                ui.painter()
-                    .rect_filled(sbox_rect, Rounding::same(8.0), pal.bg_input);
-                ui.painter().rect_stroke(
-                    sbox_rect,
-                    Rounding::same(8.0),
-                    Stroke::new(
-                        1.0_f32,
-                        if has_q {
-                            pal.primary.linear_multiply(0.65)
-                        } else {
-                            pal.border
-                        },
-                    ),
-                );
-                draw_icon_search(
-                    ui.painter(),
-                    Pos2::new(sbox_rect.left() + 15.0, sbox_rect.center().y),
-                    13.0,
-                    if has_q {
-                        pal.primary_hover
-                    } else {
-                        pal.text_muted
-                    },
-                );
-                let edit_min_x = sbox_rect.left() + 31.0;
-                let edit_max_x = (sbox_rect.right() - 8.0).max(edit_min_x + 24.0);
-                let edit_rect = Rect::from_min_max(
-                    Pos2::new(edit_min_x, sbox_rect.top() + 4.0),
-                    Pos2::new(edit_max_x, sbox_rect.bottom() - 4.0),
-                );
-                let mut edit_ui = ui.new_child(
-                    egui::UiBuilder::new()
-                        .max_rect(edit_rect)
-                        .layout(Layout::left_to_right(Align::Center)),
-                );
-                edit_ui.set_clip_rect(edit_rect.intersect(ui.clip_rect()));
-                edit_ui.add(
-                    egui::TextEdit::singleline(&mut self.feed_search_query)
-                        .id(Id::new("feed_sidebar_search"))
-                        .frame(false)
-                        .clip_text(true)
-                        .hint_text("Tìm kiếm bạn bè trên Nhật ký…")
-                        .desired_width(edit_rect.width()),
-                );
-                ui.add_space(10.0);
-
-                let all_selected = self.feed_target_uid.is_empty();
-                let all_btn = egui::Button::new(semibold_text(
-                    format!("{}  Nhật ký tất cả mọi người", lucide::GLOBE),
-                    12.8,
-                    if all_selected {
-                        pal.primary_fg
-                    } else {
-                        pal.text_primary
-                    },
-                ))
-                .fill(if all_selected {
-                    pal.primary
-                } else {
-                    pal.bg_elevated
-                })
-                .stroke(if all_selected {
-                    Stroke::NONE
-                } else {
-                    Stroke::new(1.0_f32, pal.border)
-                })
-                .rounding(Rounding::same(RADIUS_MD))
-                .min_size(Vec2::new(ui.available_width(), 34.0));
-                if ui
-                    .add(all_btn)
-                    .on_hover_cursor(CursorIcon::PointingHand)
-                    .clicked()
-                {
-                    self.feed_target_uid.clear();
-                    self.feed_profile = None;
-                }
-
-                ui.add_space(10.0);
-                ui.separator();
-                ui.add_space(6.0);
-                ui.label(
-                    RichText::new(format!(
-                        "BẠN BÈ TRÊN TƯỜNG NHÀ ({})",
-                        self.feed_friend_profiles.len()
-                    ))
-                    .size(11.0)
-                    .color(pal.text_muted)
-                    .strong(),
-                );
-                ui.add_space(6.0);
-
-                let q_low = self.feed_search_query.trim().to_lowercase();
-                let q_fold = fold_vn_search(&q_low);
-                let profiles_snap = self.feed_friend_profiles.clone();
-                egui::ScrollArea::vertical()
-                    .id_salt("feed_friends_scroll")
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        ui.spacing_mut().item_spacing.y = 3.0;
-                        for prof in &profiles_snap {
-                            let (resolved_name, resolved_ava) = resolve_feed_author_identity(
-                                &prof.uid,
-                                &prof.display_name,
-                                &prof.zalo_name,
-                                &prof.avatar_url,
-                                &self.user_uin,
-                                &self.user_name,
-                                self.user_avatar.as_deref(),
-                                &profiles_snap,
-                                &self.threads,
-                                &self.group_members_map,
-                            );
-                            if !matches_vn_query(&resolved_name, &q_low, &q_fold)
-                                && !matches_vn_query(&prof.status, &q_low, &q_fold)
-                            {
-                                continue;
-                            }
-                            let is_sel = self.feed_target_uid == prof.uid;
-                            let (row_rect, row_resp) = ui.allocate_exact_size(
-                                Vec2::new(ui.available_width(), 52.0),
-                                Sense::click(),
-                            );
-                            if is_sel {
-                                ui.painter().rect_filled(
-                                    row_rect,
-                                    Rounding::same(RADIUS_MD),
-                                    pal.bg_selected,
-                                );
-                                ui.painter().rect_stroke(
-                                    row_rect,
-                                    Rounding::same(RADIUS_MD),
-                                    Stroke::new(1.0_f32, pal.soft_stroke(pal.primary)),
-                                );
-                            } else if row_resp.hovered() {
-                                ui.painter().rect_filled(
-                                    row_rect,
-                                    Rounding::same(RADIUS_MD),
-                                    pal.bg_hover,
-                                );
-                            }
-                            let av_c = Pos2::new(row_rect.left() + 26.0, row_rect.center().y);
-                            paint_user_avatar(
-                                ui.painter(),
-                                av_c,
-                                18.0,
-                                &resolved_name,
-                                false,
-                                (!resolved_ava.is_empty()).then_some(resolved_ava.as_str()),
-                                &self.sticker_textures,
-                                &mut self.loading_stickers,
-                            );
-                            ui.painter().text(
-                                Pos2::new(row_rect.left() + 52.0, row_rect.top() + 17.0),
-                                egui::Align2::LEFT_CENTER,
-                                truncate_chars(&resolved_name, 22),
-                                FontId::proportional(13.2),
-                                if is_sel && pal.is_dark {
-                                    Color32::WHITE
-                                } else {
-                                    pal.text_primary
-                                },
-                            );
-                            let sub_raw = prof.status.replace('\n', " ");
-                            let sub_trim = sub_raw.trim();
-                            let sub_line = if !sub_trim.is_empty() {
-                                truncate_chars(sub_trim, 24).into_owned()
-                            } else if !prof.sdob.is_empty() {
-                                format!("Sinh nhật: {}", prof.sdob)
-                            } else {
-                                "Xem tường cá nhân".to_string()
-                            };
-                            ui.painter().text(
-                                Pos2::new(row_rect.left() + 52.0, row_rect.top() + 36.0),
-                                egui::Align2::LEFT_CENTER,
-                                sub_line,
-                                FontId::proportional(11.3),
-                                if is_sel && pal.is_dark {
-                                    pal.text_primary
-                                } else {
-                                    pal.text_secondary
-                                },
-                            );
-                            if row_resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
-                                self.feed_target_uid = prof.uid.clone();
-                                let mut resolved_prof = prof.clone();
-                                resolved_prof.display_name = resolved_name;
-                                resolved_prof.avatar_url = resolved_ava;
-                                self.feed_profile = Some(resolved_prof);
-                            }
-                        }
-                    });
+                hairline_right(ui.painter(), feed_sb_rect, pal);
             });
 
         // Main Central Panel — Social Timeline Stream
         egui::CentralPanel::default()
             .frame(egui::Frame::none().fill(pal.bg_chat_canvas))
             .show(ctx, |ui| {
-                let (hdr_rect, _) =
-                    ui.allocate_exact_size(Vec2::new(ui.available_width(), 54.0), Sense::hover());
+                let (hdr_rect, _) = ui.allocate_exact_size(
+                    Vec2::new(ui.available_width(), WORKSPACE_HEADER_H),
+                    Sense::hover(),
+                );
                 ui.painter()
                     .rect_filled(hdr_rect, Rounding::ZERO, pal.bg_sidebar);
-                ui.painter().line_segment(
-                    [
-                        Pos2::new(hdr_rect.left(), hdr_rect.bottom()),
-                        Pos2::new(hdr_rect.right(), hdr_rect.bottom()),
-                    ],
-                    Stroke::new(1.0_f32, pal.border),
-                );
+                hairline_bottom(ui.painter(), hdr_rect, pal);
                 let tab_inner = Rect::from_min_max(
                     Pos2::new(hdr_rect.left() + 24.0, hdr_rect.top() + 10.0),
                     Pos2::new(hdr_rect.right() - 24.0, hdr_rect.bottom() - 10.0),

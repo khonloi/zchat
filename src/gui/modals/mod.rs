@@ -2191,7 +2191,7 @@ impl crate::gui::ZaloGuiApp {
                 self.thread_list_cache = None;
                 self.settings.save();
                 self.hidden_pin_modal = None;
-                self.show_toast("🔒 Đã bật mã PIN bảo vệ cuộc trò chuyện ẩn");
+                self.show_toast("Đã bật mã PIN bảo vệ cuộc trò chuyện ẩn");
             }
             HiddenPinWorkerResult::Change(Ok((salt, hash))) => {
                 self.settings.hidden_chat_pin_enabled = true;
@@ -2202,7 +2202,7 @@ impl crate::gui::ZaloGuiApp {
                 self.thread_list_cache = None;
                 self.settings.save();
                 self.hidden_pin_modal = None;
-                self.show_toast("✅ Đã đổi mã PIN ẩn trò chuyện");
+                self.show_toast("Đã đổi mã PIN ẩn trò chuyện");
             }
             HiddenPinWorkerResult::Disable(Ok(())) => {
                 self.settings.hidden_chat_pin_enabled = false;
@@ -2451,7 +2451,7 @@ impl crate::gui::ZaloGuiApp {
                         .color(pal.text_muted),
                     );
                 } else if self.update_status.starts_with("Lỗi")
-                    || self.update_status.starts_with("⚠")
+                    || self.update_status.starts_with("Không")
                 {
                     ui.add_space(SPACE_SM);
                     ui.label(

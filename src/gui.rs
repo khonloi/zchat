@@ -24,11 +24,16 @@ use crate::session::Session;
 mod app_lock_ui;
 pub(crate) mod attachments;
 mod color_emoji;
+mod command_palette;
+mod components;
+#[doc(hidden)]
+pub use components::panel_header;
 #[doc(hidden)]
 pub mod messages;
 #[doc(hidden)]
 pub mod modals;
 mod os_ops;
+mod platform;
 mod poll_card;
 mod reactions_dialog;
 mod stickers;
@@ -47,6 +52,13 @@ pub use messages::{
     compute_video_thumb_size, cover_uv_for, image_file_preview_size, media_source_size,
     parse_inline_md_runs, parse_inline_md_runs_for_message, photo_display_size, InlineMdRun,
 };
+#[cfg(target_os = "windows")]
+use platform::win32_frameless;
+#[doc(hidden)]
+pub use platform::WinRect;
+#[cfg(target_os = "windows")]
+#[doc(hidden)]
+pub use platform::{compute_nccalcsize_client_rect, compute_nchittest_border};
 use poll_card::*;
 use stickers::*;
 use theme::*;
@@ -60,28 +72,6 @@ pub use worker::{
 
 fn merge_sent_message(thread: &mut Thread, message: ChatMessage) {
     crate::chat::merge_sent_message(thread, message);
-}
-
-#[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct WinRect {
-    left: i32,
-    top: i32,
-    right: i32,
-    bottom: i32,
-}
-
-impl WinRect {
-    #[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
-    fn width(self) -> i32 {
-        self.right.saturating_sub(self.left)
-    }
-
-    #[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
-    fn height(self) -> i32 {
-        self.bottom.saturating_sub(self.top)
-    }
 }
 
 #[cfg(target_os = "windows")]
@@ -142,507 +132,6 @@ fn compute_resized_rect(
     }
 
     r
-}
-
-#[cfg(target_os = "windows")]
-mod win32_frameless {
-    use super::WinRect;
-
-    const GWLP_WNDPROC: i32 = -4;
-    const GWL_STYLE: i32 = -16;
-    const GWL_EXSTYLE: i32 = -20;
-
-    const WM_STYLECHANGING: u32 = 0x007C;
-    const WM_NCDESTROY: u32 = 0x0082;
-    const PROP_ORIG_WNDPROC: &[u16] = &[
-        b'c' as u16,
-        b't' as u16,
-        b'd' as u16,
-        b'o' as u16,
-        b'z' as u16,
-        b'l' as u16,
-        b'i' as u16,
-        b't' as u16,
-        b'e' as u16,
-        b'.' as u16,
-        b'o' as u16,
-        b'r' as u16,
-        b'i' as u16,
-        b'g' as u16,
-        b'_' as u16,
-        b'w' as u16,
-        b'n' as u16,
-        b'd' as u16,
-        b'p' as u16,
-        b'r' as u16,
-        b'o' as u16,
-        b'c' as u16,
-        0,
-    ];
-
-    // winit 0.30 keeps WS_CAPTION | WS_THICKFRAME and WS_EX_WINDOWEDGE even for undecorated
-    // windows. Intel/hybrid WGL drivers use AdjustWindowRectEx on those bits and shift rendering,
-    /// leaving an unrendered black border on the top/left edges.
-    const WS_BORDER: u32 = 0x0080_0000;
-    const WS_DLGFRAME: u32 = 0x0040_0000;
-    const WS_CAPTION: u32 = WS_BORDER | WS_DLGFRAME;
-    const WS_THICKFRAME: u32 = 0x0004_0000;
-    const STRIP_STYLE_MASK: u32 = WS_CAPTION | WS_THICKFRAME;
-
-    const WS_EX_DLGMODALFRAME: u32 = 0x0000_0001;
-    const WS_EX_WINDOWEDGE: u32 = 0x0000_0100;
-    const WS_EX_CLIENTEDGE: u32 = 0x0000_0200;
-    const STRIP_EX_STYLE_MASK: u32 = WS_EX_DLGMODALFRAME | WS_EX_WINDOWEDGE | WS_EX_CLIENTEDGE;
-
-    const SWP_NOSIZE: u32 = 0x0001;
-    const SWP_NOMOVE: u32 = 0x0002;
-    const SWP_NOZORDER: u32 = 0x0004;
-    const SWP_NOACTIVATE: u32 = 0x0010;
-    const SWP_FRAMECHANGED: u32 = 0x0020;
-
-    const GW_OWNER: u32 = 4;
-    const MONITOR_DEFAULTTONEAREST: u32 = 2;
-    const SPI_GETWORKAREA: u32 = 0x0030;
-
-    #[repr(C)]
-    struct StyleStruct {
-        style_old: u32,
-        style_new: u32,
-    }
-
-    #[repr(C)]
-    struct RawPoint {
-        x: i32,
-        y: i32,
-    }
-
-    #[repr(C)]
-    struct MonitorInfo {
-        cb_size: u32,
-        rc_monitor: WinRect,
-        rc_work: WinRect,
-        dw_flags: u32,
-    }
-
-    struct EnumSearchState {
-        visible_match: usize,
-        any_match: usize,
-    }
-
-    struct EnumTitleState<'a> {
-        target_title: &'a str,
-        matched: usize,
-    }
-
-    #[link(name = "opengl32")]
-    extern "system" {
-        fn wglGetCurrentDC() -> usize;
-    }
-
-    #[link(name = "kernel32")]
-    extern "system" {
-        fn GetCurrentThreadId() -> u32;
-    }
-
-    #[link(name = "dwmapi")]
-    extern "system" {
-        fn DwmSetWindowAttribute(
-            hwnd: usize,
-            dw_attribute: u32,
-            pv_attribute: *const u32,
-            cb_attribute: u32,
-        ) -> i32;
-    }
-
-    #[link(name = "user32")]
-    extern "system" {
-        fn CallWindowProcW(
-            lp_prev_wnd_func: isize,
-            hwnd: usize,
-            msg: u32,
-            w_param: usize,
-            l_param: isize,
-        ) -> isize;
-        fn DefWindowProcW(hwnd: usize, msg: u32, w_param: usize, l_param: isize) -> isize;
-        fn GetPropW(hwnd: usize, lp_string: *const u16) -> usize;
-        fn SetPropW(hwnd: usize, lp_string: *const u16, h_data: usize) -> i32;
-        fn RemovePropW(hwnd: usize, lp_string: *const u16) -> usize;
-        #[cfg_attr(target_pointer_width = "32", link_name = "SetWindowLongW")]
-        fn SetWindowLongPtrW(hwnd: usize, n_index: i32, dw_new_long: isize) -> isize;
-    }
-
-    #[link(name = "user32")]
-    extern "system" {
-        fn WindowFromDC(hdc: usize) -> usize;
-        fn GetActiveWindow() -> usize;
-        fn EnumThreadWindows(
-            dw_thread_id: u32,
-            lpfn: unsafe extern "system" fn(usize, isize) -> i32,
-            l_param: isize,
-        ) -> i32;
-        fn GetWindow(hwnd: usize, u_cmd: u32) -> usize;
-        fn GetWindowTextW(hwnd: usize, lp_string: *mut u16, n_max_count: i32) -> i32;
-        fn IsWindow(hwnd: usize) -> i32;
-        fn IsWindowVisible(hwnd: usize) -> i32;
-        fn GetWindowLongW(hwnd: usize, n_index: i32) -> i32;
-        fn SetWindowLongW(hwnd: usize, n_index: i32, dw_new_long: i32) -> i32;
-        fn SetWindowPos(
-            hwnd: usize,
-            hwnd_insert_after: usize,
-            x: i32,
-            y: i32,
-            cx: i32,
-            cy: i32,
-            u_flags: u32,
-        ) -> i32;
-        fn GetWindowRect(hwnd: usize, lp_rect: *mut WinRect) -> i32;
-        fn GetCursorPos(lp_point: *mut RawPoint) -> i32;
-        fn MonitorFromWindow(hwnd: usize, dw_flags: u32) -> usize;
-        fn GetMonitorInfoW(h_monitor: usize, lpmi: *mut MonitorInfo) -> i32;
-        fn SystemParametersInfoW(
-            ui_action: u32,
-            ui_param: u32,
-            pv_param: *mut WinRect,
-            f_win_ini: u32,
-        ) -> i32;
-    }
-
-    #[inline]
-    fn strip_style_bits(style: u32) -> u32 {
-        style & !STRIP_STYLE_MASK
-    }
-
-    #[inline]
-    fn strip_ex_style_bits(ex_style: u32) -> u32 {
-        ex_style & !STRIP_EX_STYLE_MASK
-    }
-
-    /// Intercepts `WM_STYLECHANGING` synchronously before Win32 commits `SetWindowLongW` changes,
-    /// preventing `winit` (`set_visible`, maximize/restore, DPI updates) from re-enabling borders.
-    unsafe extern "system" fn frameless_wnd_proc(
-        hwnd: usize,
-        msg: u32,
-        w_param: usize,
-        l_param: isize,
-    ) -> isize {
-        if msg == WM_STYLECHANGING && l_param != 0 {
-            let style_kind = w_param as i32;
-            // SAFETY: For `WM_STYLECHANGING` with non-null `l_param`, Win32 guarantees `l_param`
-            // points to a live mutable `STYLESTRUCT` for the duration of the message.
-            let style_struct = unsafe { &mut *(l_param as *mut StyleStruct) };
-            if style_kind == GWL_STYLE {
-                style_struct.style_new = strip_style_bits(style_struct.style_new);
-            } else if style_kind == GWL_EXSTYLE {
-                style_struct.style_new = strip_ex_style_bits(style_struct.style_new);
-            }
-        }
-
-        let orig = if msg == WM_NCDESTROY {
-            // SAFETY: Cleaning up the per-HWND property and restoring the original proc on `WM_NCDESTROY`.
-            let removed = unsafe { RemovePropW(hwnd, PROP_ORIG_WNDPROC.as_ptr()) } as isize;
-            if removed != 0 {
-                // SAFETY: `removed` was the original `GWLP_WNDPROC` recorded when subclassing `hwnd`.
-                let _ = unsafe { SetWindowLongPtrW(hwnd, GWLP_WNDPROC, removed) };
-            }
-            removed
-        } else {
-            // SAFETY: `PROP_ORIG_WNDPROC` is a static NUL-terminated UTF-16 property name for `hwnd`.
-            unsafe { GetPropW(hwnd, PROP_ORIG_WNDPROC.as_ptr()) as isize }
-        };
-
-        if orig != 0 {
-            // SAFETY: `orig` is the non-null prior window procedure retrieved from `GWLP_WNDPROC`.
-            unsafe { CallWindowProcW(orig, hwnd, msg, w_param, l_param) }
-        } else {
-            // SAFETY: Fallback to `DefWindowProcW` when no prior procedure property is present.
-            unsafe { DefWindowProcW(hwnd, msg, w_param, l_param) }
-        }
-    }
-
-    unsafe extern "system" fn enum_thread_window_cb(hwnd: usize, l_param: isize) -> i32 {
-        // SAFETY: `l_param` points to stack-allocated `EnumSearchState` owned by `find_window_hwnd`.
-        let state = unsafe { &mut *(l_param as *mut EnumSearchState) };
-        // SAFETY: Win32 passes a valid thread `HWND` into `EnumThreadWindows` callback.
-        let is_top_level = unsafe { GetWindow(hwnd, GW_OWNER) } == 0;
-        if !is_top_level {
-            return 1;
-        }
-        let Some(rect) = get_window_rect(hwnd) else {
-            return 1;
-        };
-        // Skip winit/IME helper windows and the 380x156 corner popup so only the main window matches.
-        if rect.width() < 400 || rect.height() < 300 {
-            return 1;
-        }
-        // SAFETY: `hwnd` was enumerated by Win32 and verified non-null above.
-        if unsafe { IsWindowVisible(hwnd) } != 0 {
-            state.visible_match = hwnd;
-            return 0;
-        }
-        if state.any_match == 0 {
-            state.any_match = hwnd;
-        }
-        1
-    }
-
-    unsafe extern "system" fn enum_title_window_cb(hwnd: usize, l_param: isize) -> i32 {
-        // SAFETY: `l_param` points to stack-allocated `EnumTitleState` owned by caller.
-        let state = unsafe { &mut *(l_param as *mut EnumTitleState<'_>) };
-        let mut buf = [0u16; 128];
-        // SAFETY: `hwnd` comes from `EnumThreadWindows` and `buf` is a 128-unit stack buffer.
-        let len = unsafe { GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32) };
-        if len > 0 {
-            let title = String::from_utf16_lossy(&buf[..(len as usize).min(buf.len())]);
-            if title == state.target_title {
-                state.matched = hwnd;
-                return 0;
-            }
-        }
-        1
-    }
-
-    fn find_thread_window_by_title(title: &str) -> usize {
-        let mut state = EnumTitleState {
-            target_title: title,
-            matched: 0,
-        };
-        // SAFETY: `state` outlives the synchronous `EnumThreadWindows` call on this thread.
-        unsafe {
-            let tid = GetCurrentThreadId();
-            let _ = EnumThreadWindows(
-                tid,
-                enum_title_window_cb,
-                (&mut state as *mut EnumTitleState<'_>) as isize,
-            );
-        }
-        state.matched
-    }
-
-    pub(super) fn is_valid_window(hwnd: usize) -> bool {
-        if hwnd == 0 {
-            return false;
-        }
-        // SAFETY: `IsWindow` safely validates arbitrary handle integers without dereferencing.
-        unsafe { IsWindow(hwnd) != 0 }
-    }
-
-    pub(super) fn find_window_hwnd() -> usize {
-        // SAFETY: `wglGetCurrentDC` and `WindowFromDC` operate on thread-local GL state.
-        let dc_hwnd = unsafe {
-            let hdc = wglGetCurrentDC();
-            if hdc == 0 {
-                0
-            } else {
-                WindowFromDC(hdc)
-            }
-        };
-        if dc_hwnd != 0
-            && get_window_rect(dc_hwnd).is_some_and(|r| r.width() >= 400 && r.height() >= 300)
-        {
-            return dc_hwnd;
-        }
-
-        // Prefer exact main window title lookup before falling back to active/size heuristics.
-        let by_title = find_thread_window_by_title("ctdozlite");
-        if by_title != 0 {
-            return by_title;
-        }
-
-        // SAFETY: `GetActiveWindow` returns the calling thread's active window or zero.
-        let active = unsafe { GetActiveWindow() };
-        if active != 0 {
-            // SAFETY: `active` is non-zero and owned by the calling thread.
-            let is_top_level = unsafe { GetWindow(active, GW_OWNER) } == 0;
-            if is_top_level
-                && get_window_rect(active).is_some_and(|r| r.width() >= 400 && r.height() >= 300)
-            {
-                return active;
-            }
-        }
-
-        let mut state = EnumSearchState {
-            visible_match: 0,
-            any_match: 0,
-        };
-        // SAFETY: `state` outlives the synchronous `EnumThreadWindows` call on this thread.
-        unsafe {
-            let tid = GetCurrentThreadId();
-            let _ = EnumThreadWindows(
-                tid,
-                enum_thread_window_cb,
-                (&mut state as *mut EnumSearchState) as isize,
-            );
-        }
-        if state.visible_match != 0 {
-            state.visible_match
-        } else {
-            state.any_match
-        }
-    }
-
-    /// Strips any pre-existing caption/thickframe bits and issues `SWP_FRAMECHANGED` so Win32 and
-    /// WGL immediately reset the drawable origin to `(0, 0)`.
-    pub(super) fn sync_frameless_style(hwnd: usize) -> bool {
-        if !is_valid_window(hwnd) {
-            return false;
-        }
-        // SAFETY: `hwnd` was just verified by `IsWindow` on the GUI thread.
-        unsafe {
-            let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
-            let ex_style = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
-            if (style & STRIP_STYLE_MASK) == 0 && (ex_style & STRIP_EX_STYLE_MASK) == 0 {
-                return false;
-            }
-            let new_style = strip_style_bits(style) as i32;
-            let new_ex_style = strip_ex_style_bits(ex_style) as i32;
-            let _ = SetWindowLongW(hwnd, GWL_STYLE, new_style);
-            let _ = SetWindowLongW(hwnd, GWL_EXSTYLE, new_ex_style);
-            let _ = SetWindowPos(
-                hwnd,
-                0,
-                0,
-                0,
-                0,
-                0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
-            );
-            true
-        }
-    }
-
-    /// Attaches the `WM_STYLECHANGING` filter once per `HWND` via `user32` per-window property
-    /// storage and strips initial border bits. Returns `(newly_subclassed, style_changed)`.
-    pub(super) fn install_frameless_subclass(hwnd: usize) -> (bool, bool) {
-        if !is_valid_window(hwnd) {
-            return (false, false);
-        }
-        // SAFETY: `hwnd` is a valid Win32 window created on this GUI thread and `PROP_ORIG_WNDPROC`
-        // is a static NUL-terminated UTF-16 string.
-        let already_installed = unsafe { GetPropW(hwnd, PROP_ORIG_WNDPROC.as_ptr()) } != 0;
-        let mut newly_subclassed = false;
-        if !already_installed {
-            let proc_addr = frameless_wnd_proc as *const () as isize;
-            // SAFETY: `hwnd` is owned by the current GUI thread and `frameless_wnd_proc` is a valid `extern "system"` WNDPROC.
-            let prev = unsafe { SetWindowLongPtrW(hwnd, GWLP_WNDPROC, proc_addr) };
-            if prev != 0 && prev != proc_addr {
-                // SAFETY: Stores `prev` per-HWND so `frameless_wnd_proc` forwards cleanly without global locks.
-                if unsafe { SetPropW(hwnd, PROP_ORIG_WNDPROC.as_ptr(), prev as usize) } != 0 {
-                    newly_subclassed = true;
-                } else {
-                    // SAFETY: Failed to record original proc in window properties; restore immediately.
-                    let _ = unsafe { SetWindowLongPtrW(hwnd, GWLP_WNDPROC, prev) };
-                }
-            }
-        }
-        let style_changed = sync_frameless_style(hwnd);
-        (newly_subclassed, style_changed)
-    }
-
-    /// Protects secondary frameless viewports (such as the corner notification popup) identified by
-    /// their exact title on the GUI thread, returning `true` when style/subclass was just applied.
-    pub(super) fn sync_frameless_window_by_title(title: &str, rounded_corners: bool) -> bool {
-        let matched = find_thread_window_by_title(title);
-        if matched == 0 {
-            return false;
-        }
-        let (newly_subclassed, style_changed) = install_frameless_subclass(matched);
-        if rounded_corners && (newly_subclassed || style_changed) {
-            /// Enable hardware-clipped rounded corners on Windows 11; Windows 10 ignores safely.
-            const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
-            const DWMWCP_ROUND: u32 = 2;
-            let pref = DWMWCP_ROUND;
-            // SAFETY: `matched` is a valid HWND and `pref` is a stack 4-byte DWORD.
-            let _ = unsafe {
-                DwmSetWindowAttribute(
-                    matched,
-                    DWMWA_WINDOW_CORNER_PREFERENCE,
-                    &pref,
-                    std::mem::size_of::<u32>() as u32,
-                )
-            };
-        }
-        newly_subclassed || style_changed
-    }
-
-    pub(super) fn get_window_rect(hwnd: usize) -> Option<WinRect> {
-        if !is_valid_window(hwnd) {
-            return None;
-        }
-        let mut raw = WinRect::default();
-        // SAFETY: `hwnd` is a valid Win32 window and `raw` is a properly aligned output struct.
-        let ok = unsafe { GetWindowRect(hwnd, &mut raw) != 0 };
-        ok.then_some(raw)
-    }
-
-    pub(super) fn set_window_rect(hwnd: usize, rect: WinRect, frame_changed: bool) {
-        if !is_valid_window(hwnd) {
-            return;
-        }
-        let mut flags = SWP_NOZORDER | SWP_NOACTIVATE;
-        if frame_changed {
-            flags |= SWP_FRAMECHANGED;
-        }
-        // SAFETY: `hwnd` was verified by `IsWindow` and width/height are clamped positive.
-        unsafe {
-            let _ = SetWindowPos(
-                hwnd,
-                0,
-                rect.left,
-                rect.top,
-                rect.width().max(1),
-                rect.height().max(1),
-                flags,
-            );
-        }
-    }
-
-    pub(super) fn get_cursor_pos() -> Option<(i32, i32)> {
-        let mut pt = RawPoint { x: 0, y: 0 };
-        // SAFETY: `pt` is a stack-allocated Win32 `POINT` initialized to zero.
-        let ok = unsafe { GetCursorPos(&mut pt) != 0 };
-        ok.then_some((pt.x, pt.y))
-    }
-
-    pub(super) fn get_monitor_work_area(hwnd: usize) -> Option<WinRect> {
-        if !is_valid_window(hwnd) {
-            return None;
-        }
-        // SAFETY: `MonitorFromWindow` accepts valid `HWND` and `MonitorInfo` sets `cb_size` first.
-        unsafe {
-            let mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
-            if mon == 0 {
-                return None;
-            }
-            let mut info = MonitorInfo {
-                cb_size: std::mem::size_of::<MonitorInfo>() as u32,
-                rc_monitor: WinRect::default(),
-                rc_work: WinRect::default(),
-                dw_flags: 0,
-            };
-            if GetMonitorInfoW(mon, &mut info) == 0 {
-                return None;
-            }
-            (info.rc_work.width() > 0 && info.rc_work.height() > 0).then_some(info.rc_work)
-        }
-    }
-
-    pub(super) fn active_window_work_area() -> Option<WinRect> {
-        // SAFETY: `GetActiveWindow` returns the thread's active `HWND` or zero.
-        let active = unsafe { GetActiveWindow() };
-        if let Some(work) = get_monitor_work_area(active) {
-            return Some(work);
-        }
-        let hwnd = find_window_hwnd();
-        if let Some(work) = get_monitor_work_area(hwnd) {
-            return Some(work);
-        }
-        let mut primary_work = WinRect::default();
-        // SAFETY: `primary_work` is a stack-allocated `RECT` passed to `SPI_GETWORKAREA`.
-        let ok = unsafe {
-            SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut primary_work as *mut WinRect, 0) != 0
-        };
-        (ok && primary_work.width() > 0 && primary_work.height() > 0).then_some(primary_work)
-    }
 }
 
 /// Display name for a reaction sender inside a thread: group member name when
@@ -1188,7 +677,7 @@ fn phone_sync_completion_message(
     warnings: &[String],
 ) -> String {
     if let Some(err) = error {
-        return format!("⚠️ Đồng bộ thất bại: {err}");
+        return format!("Đồng bộ thất bại: {err}");
     }
     let prefix = if cancelled {
         "Đã dừng"
@@ -1610,7 +1099,7 @@ impl Default for AppSettings {
             friend_src_card: true,
             theme_mode: "dark".into(),
             use_avatar_as_wallpaper: false,
-            font_family: "default".into(),
+            font_family: "system".into(),
             font_scale: 1.0,
             scroll_speed: default_scroll_speed(),
             animations_enabled: true,
@@ -1930,10 +1419,10 @@ fn mask_chat_notification_payload(
 /// Format `status_msg` for an incoming VoIP call, hiding caller identity while locked.
 fn incoming_call_status_text(app_locked: bool, resolved_name: &str, is_video: bool) -> String {
     if app_locked {
-        "📲 Cuộc gọi đến — mở khoá để xem & trả lời".to_string()
+        "Cuộc gọi đến — mở khoá để xem & trả lời".to_string()
     } else {
         format!(
-            "📲 Cuộc gọi {} đến từ {resolved_name}…",
+            "Cuộc gọi {} đến từ {resolved_name}…",
             if is_video { "video" } else { "thoại" }
         )
     }
@@ -2386,6 +1875,10 @@ pub struct ZaloGuiApp {
     pub(super) app_lock_busy: bool,
     pub(super) toasted_due_saved_ids: HashSet<String>,
     pub(in crate::gui) pending_confirm: Option<modals::PendingConfirmAction>,
+    command_palette_open: bool,
+    command_palette_query: String,
+    command_palette_selected: usize,
+    command_palette_focus_pending: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -2829,6 +2322,10 @@ impl ZaloGuiApp {
             app_lock_busy: false,
             toasted_due_saved_ids: HashSet::new(),
             pending_confirm: None,
+            command_palette_open: false,
+            command_palette_query: String::new(),
+            command_palette_selected: 0,
+            command_palette_focus_pending: false,
         };
         let mut app = app;
         let _ = app.reload_custom_sticker_packs();
@@ -3365,9 +2862,9 @@ impl ZaloGuiApp {
         let ff_ok = crate::media::is_ffmpeg_available();
         if !ff_ok {
             let msg = if call_start {
-                "⚠️ Không tìm thấy ffmpeg để bật Camera (cài bằng: winget install Gyan.FFmpeg hoặc đặt FFMPEG_PATH)"
+                "Không tìm thấy ffmpeg để bật Camera (cài bằng: winget install Gyan.FFmpeg hoặc đặt FFMPEG_PATH)"
             } else {
-                "⚠️ Cần cài đặt ffmpeg để bật Camera (winget install Gyan.FFmpeg hoặc đặt FFMPEG_PATH)"
+                "Cần cài đặt ffmpeg để bật Camera (winget install Gyan.FFmpeg hoặc đặt FFMPEG_PATH)"
             };
             self.show_toast(msg);
             return CameraReadiness::MissingFfmpeg;
@@ -3377,9 +2874,9 @@ impl ZaloGuiApp {
         if readiness == CameraReadiness::NoCameraDevice {
             let _ = crate::media::list_media_devices_nonblocking(true);
             let msg = if call_start {
-                "⚠️ Không phát hiện thiết bị Camera trên máy — đang gọi không hình"
+                "Không phát hiện thiết bị Camera trên máy — đang gọi không hình"
             } else {
-                "⚠️ Không tìm thấy thiết bị Camera nào trên máy (kiểm tra kết nối hoặc bấm Quét lại)"
+                "Không tìm thấy thiết bị Camera nào trên máy (kiểm tra kết nối hoặc bấm Quét lại)"
             };
             self.show_toast(msg);
         }
@@ -3851,9 +3348,9 @@ impl ZaloGuiApp {
             self.settings.hidden_threads.insert(tid.clone());
             self.unlocked_hidden_threads.remove(&tid);
             if self.settings.has_hidden_chat_pin() {
-                self.show_toast("🙈 Đã ẩn trò chuyện (nhập mã PIN vào ô Tìm kiếm để mở lại)");
+                self.show_toast("Đã ẩn trò chuyện (nhập mã PIN vào ô Tìm kiếm để mở lại)");
             } else {
-                self.show_toast("🙈 Đã ẩn trò chuyện (gõ tên vào ô Tìm kiếm để mở lại)");
+                self.show_toast("Đã ẩn trò chuyện (gõ tên vào ô Tìm kiếm để mở lại)");
             }
         } else {
             self.settings.hidden_threads.remove(&tid);
@@ -4224,7 +3721,7 @@ impl ZaloGuiApp {
                 GuiEvent::LoginFailed(err) => {
                     self.login_in_progress = false;
                     self.login_status_msg = format!("Lỗi đăng nhập: {err}");
-                    self.qr_status = format!("⚠️ {err}");
+                    self.qr_status = format!("Lỗi: {err}");
                 }
                 GuiEvent::SettingsSaveFailed => self.show_toast("Không thể lưu cài đặt."),
                 GuiEvent::SettingsFlushed => {
@@ -4710,7 +4207,7 @@ impl ZaloGuiApp {
                 GuiEvent::SessionUnreachable(reason) => {
                     // Only the network failed: stay logged in, keep the thread list, and
                     // let the next poll retry (#21).
-                    self.status_msg = format!("⚠️ {reason} — đang thử lại…");
+                    self.status_msg = format!("Mất kết nối tạm thời: {reason} — đang thử lại…");
                 }
                 GuiEvent::LocalDataWiped => {
                     self.threads.clear();
@@ -5826,7 +5323,7 @@ impl ZaloGuiApp {
                     ));
                 }
                 GuiEvent::CallRejected { code, reason } => {
-                    self.status_msg = format!("⚠️ Từ chối cuộc gọi (mã {code}): {reason}");
+                    self.status_msg = format!("Từ chối cuộc gọi (mã {code}): {reason}");
                     if let Some(ref mut call) = self.active_call {
                         call.state_label = "Không thể thực hiện cuộc gọi".into();
                         call.error_code = Some(code);
@@ -5966,10 +5463,10 @@ impl ZaloGuiApp {
                     manual,
                 } => {
                     let msg = if errors.is_empty() {
-                        format!("✅ Đã làm mới {threads} hội thoại ({messages} tin nhắn)")
+                        format!("Đã làm mới {threads} hội thoại ({messages} tin nhắn)")
                     } else {
                         format!(
-                            "⚠️ Làm mới {threads} hội thoại · {} lỗi (vd. {})",
+                            "Làm mới {threads} hội thoại · {} lỗi (vd. {})",
                             errors.len(),
                             errors[0]
                         )
@@ -6063,7 +5560,7 @@ impl ZaloGuiApp {
                         Ok(info) => {
                             if info.has_update {
                                 let msg = format!(
-                                    "🚀 Có bản cập nhật mới v{} trên GitHub (hiện tại: v{})",
+                                    "Có bản cập nhật mới v{} trên GitHub (hiện tại: v{})",
                                     info.latest_version, info.current_version
                                 );
                                 self.update_status = msg.clone();
@@ -6090,7 +5587,7 @@ impl ZaloGuiApp {
                                 }
                             } else {
                                 self.update_status = format!(
-                                    "✅ Bạn đang sử dụng phiên bản mới nhất (v{})",
+                                    "Bạn đang sử dụng phiên bản mới nhất (v{})",
                                     info.current_version
                                 );
                                 if !silent {
@@ -6100,7 +5597,7 @@ impl ZaloGuiApp {
                             self.update_info = Some(info);
                         }
                         Err(e) => {
-                            self.update_status = format!("⚠️ Không kiểm tra được cập nhật: {e}");
+                            self.update_status = format!("Không kiểm tra được cập nhật: {e}");
                             if !silent {
                                 self.show_toast(self.update_status.clone());
                             }
@@ -6124,7 +5621,7 @@ impl ZaloGuiApp {
                 }
                 GuiEvent::UpdateAppliedAndRestarting(ver) => {
                     self.update_downloading = false;
-                    self.show_toast(format!("✅ Đã cập nhật lên v{ver} — Đang khởi động lại…"));
+                    self.show_toast(format!("Đã cập nhật lên v{ver} — Đang khởi động lại…"));
                     self.allow_quit = true;
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
@@ -6290,7 +5787,7 @@ impl ZaloGuiApp {
                                 }
                             }
                         }
-                        let msg = format!("⚠️ Không ghim được tin nhắn: {err}");
+                        let msg = format!("Không ghim được tin nhắn: {err}");
                         self.status_msg = msg.clone();
                         self.show_toast(msg);
                     } else if !topic_id.is_empty() {
@@ -6386,19 +5883,19 @@ impl ZaloGuiApp {
                         let redacted = crate::session::redact_proxy_url(&url);
                         self.settings.proxy_url = url;
                         self.settings.save();
-                        let msg = format!("🌐 Đã áp dụng Proxy: {redacted}");
+                        let msg = format!("Đã áp dụng Proxy: {redacted}");
                         self.status_msg = msg.clone();
                         self.show_toast(msg);
                     }
                     Ok(None) => {
                         self.settings.proxy_url.clear();
                         self.settings.save();
-                        let msg = "🌐 Đã tắt Proxy (kết nối trực tiếp)".to_string();
+                        let msg = "Đã tắt Proxy (kết nối trực tiếp)".to_string();
                         self.status_msg = msg.clone();
                         self.show_toast(msg);
                     }
                     Err(e) => {
-                        let msg = format!("⚠️ Lỗi cấu hình Proxy: {e}");
+                        let msg = format!("Lỗi cấu hình Proxy: {e}");
                         self.status_msg = msg.clone();
                         self.show_toast(msg);
                     }
@@ -6408,12 +5905,12 @@ impl ZaloGuiApp {
                         // The toast's "Mở thư mục" button reveals the file on demand (#102)
                         // instead of popping the file manager up after every download.
                         self.show_toast_with_reveal(
-                            format!("✅ Đã lưu tập tin \"{fname}\" tại {path}"),
+                            format!("Đã lưu tập tin \"{fname}\" tại {path}"),
                             path,
                         );
                     }
                     Err(e) => {
-                        let msg = format!("⚠️ Lỗi lưu tập tin: {e}");
+                        let msg = format!("Lỗi lưu tập tin: {e}");
                         self.status_msg = msg.clone();
                         self.show_toast(msg);
                     }
@@ -6424,10 +5921,10 @@ impl ZaloGuiApp {
                     // and the user stays in the chat; the toast carries the path instead.
                     match result {
                         Ok((fname, path)) => self.show_toast_with_reveal(
-                            format!("✅ Đã lưu \"{fname}\" vào thư mục Downloads"),
+                            format!("Đã lưu \"{fname}\" vào thư mục Downloads"),
                             path,
                         ),
-                        Err(e) => self.show_toast(format!("⚠️ Lỗi tải về: {e}")),
+                        Err(e) => self.show_toast(format!("Lỗi tải về: {e}")),
                     }
                 }
                 GuiEvent::DocPreviewReady { msg_id, text } => {
@@ -6678,13 +6175,13 @@ impl ZaloGuiApp {
                     Ok(dir) => {
                         self.settings.storage_root = dir.clone();
                         self.settings.save();
-                        self.show_toast(format!("✅ Đã chuyển vị trí lưu trữ sang: {dir}"));
+                        self.show_toast(format!("Đã chuyển vị trí lưu trữ sang: {dir}"));
                     }
                     Err(e) => self.show_toast(e),
                 },
                 GuiEvent::CachesCleared(freed) => {
                     self.show_toast(format!(
-                        "🗑 Đã dọn bộ nhớ đệm (giải phóng {})",
+                        "Đã dọn bộ nhớ đệm (giải phóng {})",
                         crate::storage_manager::format_bytes(freed)
                     ));
                 }
@@ -6700,12 +6197,10 @@ impl ZaloGuiApp {
                             self.threads = threads;
                             self.persist_threads_async();
                         }
-                        self.show_toast(format!(
-                            "✅ Đã nhập {m_cnt} tin nhắn từ {t_cnt} hội thoại"
-                        ));
+                        self.show_toast(format!("Đã nhập {m_cnt} tin nhắn từ {t_cnt} hội thoại"));
                     }
                     Err(e) => {
-                        self.show_toast(format!("⚠️ Lỗi nhập lịch sử: {e}"));
+                        self.show_toast(format!("Lỗi nhập lịch sử: {e}"));
                     }
                 },
                 GuiEvent::VideoDownloadReady { url, path } => {
@@ -6717,7 +6212,7 @@ impl ZaloGuiApp {
                             if viewer.play_on_download {
                                 viewer.play_on_download = false;
                                 let _ = messages::open_local_media_file(&path);
-                                self.show_toast("🎬 Đang phát video…");
+                                self.show_toast("Đang phát video…");
                             }
                         }
                     }
@@ -7107,8 +6602,10 @@ impl ZaloGuiApp {
         if !self.app_locked {
             self.render_update_notification_modal(ctx, &pal);
             self.render_pending_confirm_modal(ctx, &pal);
+            self.render_command_palette(ctx, &pal);
         }
 
+        #[cfg(not(target_os = "windows"))]
         if !self.is_window_maximized(ctx) {
             let screen = ctx.screen_rect();
             ctx.layer_painter(egui::LayerId::new(
@@ -7162,6 +6659,7 @@ impl ZaloGuiApp {
             if hwnd != 0 {
                 let (newly_subclassed, style_changed) =
                     win32_frameless::install_frameless_subclass(hwnd);
+                self.win_maximized = win32_frameless::is_window_maximized(hwnd);
                 if newly_subclassed || style_changed {
                     ctx.request_repaint();
                 }
@@ -7173,8 +6671,13 @@ impl ZaloGuiApp {
 
     fn is_window_maximized(&self, ctx: &egui::Context) -> bool {
         #[cfg(target_os = "windows")]
-        if self.win_maximized {
-            return true;
+        {
+            if win32_frameless::is_valid_window(self.win_hwnd) {
+                return win32_frameless::is_window_maximized(self.win_hwnd);
+            }
+            if self.win_maximized {
+                return true;
+            }
         }
         ctx.input(|i| i.viewport().maximized.unwrap_or(false))
     }
@@ -7184,42 +6687,17 @@ impl ZaloGuiApp {
         {
             let hwnd = self.resolve_windows_hwnd();
             if hwnd != 0 {
-                if !self.win_maximized {
+                let zoomed = win32_frameless::is_window_maximized(hwnd);
+                if !zoomed {
                     self.win_restore_rect = win32_frameless::get_window_rect(hwnd);
-                    if let Some(work) = win32_frameless::get_monitor_work_area(hwnd) {
-                        win32_frameless::set_window_rect(hwnd, work, true);
-                        self.win_maximized = true;
-                        ctx.request_repaint();
-                        return;
-                    }
+                    win32_frameless::maximize_window(hwnd);
+                    self.win_maximized = true;
                 } else {
-                    let target = self.win_restore_rect.take().unwrap_or_else(|| {
-                        let ppp = ctx.pixels_per_point().max(1.0);
-                        let w = (1000.0 * ppp).round() as i32;
-                        let h = (640.0 * ppp).round() as i32;
-                        if let Some(work) = win32_frameless::get_monitor_work_area(hwnd) {
-                            let left = work.left + (work.width() - w).max(0) / 2;
-                            let top = work.top + (work.height() - h).max(0) / 2;
-                            WinRect {
-                                left,
-                                top,
-                                right: left + w,
-                                bottom: top + h,
-                            }
-                        } else {
-                            WinRect {
-                                left: 80,
-                                top: 80,
-                                right: 80 + w,
-                                bottom: 80 + h,
-                            }
-                        }
-                    });
-                    win32_frameless::set_window_rect(hwnd, target, true);
+                    win32_frameless::restore_window(hwnd);
                     self.win_maximized = false;
-                    ctx.request_repaint();
-                    return;
                 }
+                ctx.request_repaint();
+                return;
             }
         }
         let is_max = self.is_window_maximized(ctx);
@@ -7266,7 +6744,7 @@ impl ZaloGuiApp {
 
     fn restore_before_drag_if_maximized(&mut self, ctx: &egui::Context) {
         #[cfg(target_os = "windows")]
-        if self.win_maximized {
+        if self.is_window_maximized(ctx) {
             let hwnd = self.resolve_windows_hwnd();
             if hwnd != 0 {
                 let ppp = ctx.pixels_per_point().max(1.0);
@@ -7274,17 +6752,20 @@ impl ZaloGuiApp {
                 let fallback_h = (640.0 * ppp).round() as i32;
                 let min_w = (480.0 * ppp).round() as i32;
                 let min_h = (360.0 * ppp).round() as i32;
-                let prev = self.win_restore_rect.take();
+                let work_opt = win32_frameless::get_monitor_work_area(hwnd);
+                win32_frameless::restore_window(hwnd);
+                let prev = self
+                    .win_restore_rect
+                    .take()
+                    .or_else(|| win32_frameless::get_window_rect(hwnd));
                 let rw = prev.map_or(fallback_w, |r| r.width()).max(min_w);
                 let rh = prev.map_or(fallback_h, |r| r.height()).max(min_h);
-                if let (Some((cx, cy)), Some(work)) = (
-                    win32_frameless::get_cursor_pos(),
-                    win32_frameless::get_monitor_work_area(hwnd),
-                ) {
+                if let (Some((cx, cy)), Some(work)) = (win32_frameless::get_cursor_pos(), work_opt)
+                {
                     let frac =
                         ((cx - work.left) as f32 / work.width().max(1) as f32).clamp(0.05, 0.95);
                     let left = cx - (rw as f32 * frac).round() as i32;
-                    let top = (cy - (16.0 * ppp).round() as i32).max(work.top);
+                    let top = (cy - (18.0 * ppp).round() as i32).max(work.top);
                     win32_frameless::set_window_rect(
                         hwnd,
                         WinRect {
@@ -7293,7 +6774,7 @@ impl ZaloGuiApp {
                             right: left + rw,
                             bottom: top + rh,
                         },
-                        true,
+                        false,
                     );
                 }
                 self.win_maximized = false;
@@ -7354,7 +6835,7 @@ impl ZaloGuiApp {
             self.is_logged_in || self.has_saved_credentials_cached,
             self.app_lock_config.enabled,
         ));
-        if pos.y < screen.top() + 34.0 && pos.x >= screen.right() - reserve_w {
+        if pos.y < screen.top() + TITLEBAR_H + 2.0 && pos.x >= screen.right() - reserve_w {
             return;
         }
         let border = 5.0_f32;
@@ -7432,7 +6913,7 @@ impl ZaloGuiApp {
         }
 
         egui::TopBottomPanel::top("custom_title_bar")
-            .exact_height(32.0)
+            .exact_height(TITLEBAR_H)
             .frame(
                 egui::Frame::none()
                     .fill(pal.bg_app)
@@ -7441,12 +6922,12 @@ impl ZaloGuiApp {
                         right: 0.0,
                         top: 0.0,
                         bottom: 0.0,
-                    })
-                    .stroke(Stroke::new(1.0_f32, pal.border)),
+                    }),
             )
             .show(ctx, |ui| {
                 let bar_rect = ui.max_rect();
                 let mut buttons_left_x = bar_rect.right();
+                let mut left_end_x = bar_rect.left() + 40.0;
 
                 ui.horizontal_centered(|ui| {
                     let (logo_rect, _) =
@@ -7495,11 +6976,13 @@ impl ZaloGuiApp {
                         );
                     }
 
+                    left_end_x = ui.min_rect().right();
+
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 0.0;
 
                         let (close_rect, close_resp) =
-                            ui.allocate_exact_size(Vec2::new(46.0, 32.0), Sense::click());
+                            ui.allocate_exact_size(Vec2::new(46.0, TITLEBAR_H), Sense::click());
                         if close_resp.hovered() {
                             ui.painter().rect_filled(
                                 close_rect,
@@ -7553,7 +7036,7 @@ impl ZaloGuiApp {
                         }
 
                         let (max_rect, max_resp) =
-                            ui.allocate_exact_size(Vec2::new(46.0, 32.0), Sense::click());
+                            ui.allocate_exact_size(Vec2::new(46.0, TITLEBAR_H), Sense::click());
                         if max_resp.hovered() {
                             ui.painter()
                                 .rect_filled(max_rect, Rounding::ZERO, pal.bg_hover);
@@ -7604,7 +7087,7 @@ impl ZaloGuiApp {
                         }
 
                         let (min_rect, min_resp) =
-                            ui.allocate_exact_size(Vec2::new(46.0, 32.0), Sense::click());
+                            ui.allocate_exact_size(Vec2::new(46.0, TITLEBAR_H), Sense::click());
                         if min_resp.hovered() {
                             ui.painter()
                                 .rect_filled(min_rect, Rounding::ZERO, pal.bg_hover);
@@ -7624,11 +7107,21 @@ impl ZaloGuiApp {
                             .on_hover_text("Thu nhỏ")
                             .clicked()
                         {
+                            #[cfg(target_os = "windows")]
+                            {
+                                let hwnd = self.resolve_windows_hwnd();
+                                if hwnd != 0 {
+                                    win32_frameless::minimize_window(hwnd);
+                                } else {
+                                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+                                }
+                            }
+                            #[cfg(not(target_os = "windows"))]
                             ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
                         }
 
                         let (th_rect, th_resp) =
-                            ui.allocate_exact_size(Vec2::new(36.0, 32.0), Sense::click());
+                            ui.allocate_exact_size(Vec2::new(36.0, TITLEBAR_H), Sense::click());
                         if th_resp.hovered() {
                             ui.painter()
                                 .rect_filled(th_rect, Rounding::ZERO, pal.bg_hover);
@@ -7672,7 +7165,7 @@ impl ZaloGuiApp {
                             self.app_lock_config.enabled,
                         ) {
                             let (lock_rect, lock_resp) =
-                                ui.allocate_exact_size(Vec2::new(36.0, 32.0), Sense::click());
+                                ui.allocate_exact_size(Vec2::new(36.0, TITLEBAR_H), Sense::click());
                             if lock_resp.hovered() {
                                 ui.painter()
                                     .rect_filled(lock_rect, Rounding::ZERO, pal.bg_hover);
@@ -7795,21 +7288,93 @@ impl ZaloGuiApp {
                     });
                 });
 
-                // 3. Interactive drag / double-click region covering everything left of the control buttons
-                let drag_rect = Rect::from_min_max(
-                    bar_rect.min,
-                    Pos2::new((buttons_left_x - 2.0).max(bar_rect.left() + 40.0), bar_rect.max.y),
-                );
-                let drag_resp = ui.interact(
-                    drag_rect,
-                    Id::new("custom_title_bar_drag"),
-                    Sense::click_and_drag(),
-                );
-                if !resizing_now && drag_resp.double_clicked() {
-                    toggle_max_requested = true;
-                } else if !resizing_now && drag_resp.drag_started_by(egui::PointerButton::Primary) {
-                    drag_started = true;
+                // 3. Integrated Slack/Discord/Linear-style centered Ctrl+K global search trigger + drag bands
+                let gap_left = left_end_x + 12.0;
+                let gap_right = buttons_left_x - 12.0;
+                let avail_center_w = gap_right - gap_left;
+                let mut search_pill_rect: Option<Rect> = None;
+
+                if !self.app_locked && self.is_logged_in && avail_center_w >= 110.0 {
+                    let pill_w = (bar_rect.width() * 0.34)
+                        .clamp(150.0, 360.0)
+                        .min(avail_center_w);
+                    let min_cx = gap_left + pill_w * 0.5;
+                    let max_cx = (gap_right - pill_w * 0.5).max(min_cx);
+                    let cx = bar_rect.center().x.max(min_cx).min(max_cx);
+                    let pill_rect = Rect::from_center_size(
+                        Pos2::new(cx, bar_rect.center().y),
+                        Vec2::new(pill_w, 26.0),
+                    );
+                    if components::titlebar_search_pill(
+                        ui,
+                        pill_rect,
+                        Id::new("titlebar_global_search"),
+                        pal,
+                        pill_w < 240.0,
+                    )
+                    .clicked()
+                    {
+                        self.command_palette_open = true;
+                        self.command_palette_query.clear();
+                        self.command_palette_selected = 0;
+                        self.command_palette_focus_pending = true;
+                    }
+                    search_pill_rect = Some(pill_rect);
                 }
+
+                // 4. Interactive drag / double-click bands excluding search pill & control buttons
+                let drag_max_x = (buttons_left_x - 2.0).max(bar_rect.left() + 40.0);
+                if let Some(sr) = search_pill_rect {
+                    let zones = [
+                        (
+                            "custom_title_bar_drag_left",
+                            Rect::from_min_max(
+                                bar_rect.min,
+                                Pos2::new((sr.left() - 6.0).max(bar_rect.left() + 8.0), bar_rect.max.y),
+                            ),
+                        ),
+                        (
+                            "custom_title_bar_drag_right",
+                            Rect::from_min_max(
+                                Pos2::new((sr.right() + 6.0).min(drag_max_x), bar_rect.top()),
+                                Pos2::new(drag_max_x, bar_rect.max.y),
+                            ),
+                        ),
+                    ];
+                    for (dz_id, dz_rect) in zones {
+                        if dz_rect.width() <= 4.0 {
+                            continue;
+                        }
+                        let drag_resp =
+                            ui.interact(dz_rect, Id::new(dz_id), Sense::click_and_drag());
+                        if !resizing_now && drag_resp.double_clicked() {
+                            toggle_max_requested = true;
+                        } else if !resizing_now
+                            && drag_resp.drag_started_by(egui::PointerButton::Primary)
+                        {
+                            drag_started = true;
+                        }
+                    }
+                } else {
+                    let drag_rect = Rect::from_min_max(
+                        bar_rect.min,
+                        Pos2::new(drag_max_x, bar_rect.max.y),
+                    );
+                    let drag_resp = ui.interact(
+                        drag_rect,
+                        Id::new("custom_title_bar_drag"),
+                        Sense::click_and_drag(),
+                    );
+                    if !resizing_now && drag_resp.double_clicked() {
+                        toggle_max_requested = true;
+                    } else if !resizing_now
+                        && drag_resp.drag_started_by(egui::PointerButton::Primary)
+                    {
+                        drag_started = true;
+                    }
+                }
+
+                components::hairline_bottom(ui.painter(), bar_rect, pal);
             });
 
         if toggle_max_requested {
@@ -7863,6 +7428,7 @@ impl ZaloGuiApp {
                         .fill(pal.bg_elevated)
                         .rounding(Rounding::same(theme::RADIUS_MODAL))
                         .stroke(Stroke::new(1.0_f32, pal.border))
+                        .shadow(pal.modal_shadow())
                         .inner_margin(Margin::symmetric(pad_x, 24.0))
                         .show(ui, |ui| {
                             ui.set_width(card_w);
@@ -8273,7 +7839,7 @@ impl ZaloGuiApp {
         self.flush_group_note_pending();
         if let Err(e) = crate::account_manager::save_current_account_snapshot(&self.user_uin) {
             // Without a snapshot the current account could not be restored afterwards.
-            self.show_toast(format!("⚠️ Không lưu được phiên hiện tại: {e}"));
+            self.show_toast(format!("Không lưu được phiên hiện tại: {e}"));
             self.pending_add_account_uin = None;
             return;
         }
@@ -8755,7 +8321,12 @@ impl ZaloGuiApp {
                 WindowsCloseAction::Quit => self.begin_windows_quit(ctx),
                 WindowsCloseAction::Minimize => {
                     self.try_trigger_lock(ctx);
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+                    let hwnd = self.resolve_windows_hwnd();
+                    if hwnd != 0 {
+                        win32_frameless::minimize_window(hwnd);
+                    } else {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+                    }
                 }
                 WindowsCloseAction::Park if self.windows_tray.is_none() => {
                     let hwnd = self.resolve_windows_hwnd();

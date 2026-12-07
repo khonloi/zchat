@@ -1,4 +1,5 @@
 use super::*;
+use crate::gui::components::{hairline_bottom, hairline_right};
 
 impl crate::gui::ZaloGuiApp {
     pub(in crate::gui) fn render_settings_modal(
@@ -92,7 +93,7 @@ impl crate::gui::ZaloGuiApp {
                 }
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 0.0;
-                    egui::Frame::none()
+                    let sb_resp = egui::Frame::none()
                         .fill(pal.bg_sidebar)
                         .inner_margin(Margin::symmetric(10.0, 16.0))
                         .show(ui, |ui| {
@@ -220,7 +221,9 @@ impl crate::gui::ZaloGuiApp {
                                         }
                                     });
                             });
-                        });
+                        })
+                        .response;
+                    hairline_right(ui.painter(), sb_resp.rect, pal);
 
                     let content_w = (win_w - sidebar_w - 20.0 - content_pad_x * 2.0).max(160.0);
                     egui::Frame::none()
@@ -241,48 +244,60 @@ impl crate::gui::ZaloGuiApp {
                                 ui.set_max_width(content_w);
                                 ui.set_height(win_h - 32.0);
 
-                                ui.horizontal(|ui| {
-                                    let tab_title = match self.settings_tab {
-                                        SettingsTab::General => "Cài đặt chung",
-                                        SettingsTab::Account => "Quản lý tài khoản",
-                                        SettingsTab::Privacy => "Quyền riêng tư",
-                                        SettingsTab::Sync => "Đồng bộ tin nhắn",
-                                        SettingsTab::DataStorage => "Quản lý dữ liệu",
-                                        SettingsTab::Appearance => "Giao diện",
-                                        SettingsTab::Notifications => "Thông báo",
-                                        SettingsTab::Messages => "Tin nhắn",
-                                        SettingsTab::Utilities => "Tiện ích",
-                                        SettingsTab::Update => "Cập nhật",
-                                    };
-                                    ui.label(
-                                        RichText::new(tab_title)
-                                            .size(15.5)
-                                            .color(pal.text_primary)
-                                            .strong(),
-                                    );
-                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                        if icon_button(
-                                            ui,
-                                            pal,
-                                            lucide::X,
-                                            IconBtnOpts {
-                                                size: Vec2::splat(ICON_BTN_SM),
-                                                rounding: RADIUS_SM,
-                                                icon_size: 14.0,
-                                                active: false,
-                                                danger: false,
-                                                tooltip: Some("Đóng (Esc)"),
-                                            },
-                                        )
-                                        .clicked()
-                                        {
-                                            open = false;
-                                        }
-                                    });
-                                });
+                                let hdr_resp = ui
+                                    .horizontal(|ui| {
+                                        let tab_title = match self.settings_tab {
+                                            SettingsTab::General => "Cài đặt chung",
+                                            SettingsTab::Account => "Quản lý tài khoản",
+                                            SettingsTab::Privacy => "Quyền riêng tư",
+                                            SettingsTab::Sync => "Đồng bộ tin nhắn",
+                                            SettingsTab::DataStorage => "Quản lý dữ liệu",
+                                            SettingsTab::Appearance => "Giao diện",
+                                            SettingsTab::Notifications => "Thông báo",
+                                            SettingsTab::Messages => "Tin nhắn",
+                                            SettingsTab::Utilities => "Tiện ích",
+                                            SettingsTab::Update => "Cập nhật",
+                                        };
+                                        ui.label(
+                                            RichText::new(tab_title)
+                                                .size(15.5)
+                                                .color(pal.text_primary)
+                                                .strong(),
+                                        );
+                                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                            if icon_button(
+                                                ui,
+                                                pal,
+                                                lucide::X,
+                                                IconBtnOpts {
+                                                    size: Vec2::splat(ICON_BTN_SM),
+                                                    rounding: RADIUS_SM,
+                                                    icon_size: 14.0,
+                                                    active: false,
+                                                    danger: false,
+                                                    tooltip: Some("Đóng (Esc)"),
+                                                },
+                                            )
+                                            .clicked()
+                                            {
+                                                open = false;
+                                            }
+                                        });
+                                    })
+                                    .response;
 
-                                ui.add_space(8.0);
-                                ui.separator();
+                                ui.add_space(10.0);
+                                let seam_rect = Rect::from_min_max(
+                                    Pos2::new(
+                                        hdr_resp.rect.left() - content_pad_x,
+                                        hdr_resp.rect.bottom() + 9.0,
+                                    ),
+                                    Pos2::new(
+                                        hdr_resp.rect.right() + content_pad_x,
+                                        hdr_resp.rect.bottom() + 10.0,
+                                    ),
+                                );
+                                hairline_bottom(ui.painter(), seam_rect, pal);
                                 ui.add_space(8.0);
 
                                 let inner_w = (content_w - 14.0).max(160.0);
@@ -1847,17 +1862,22 @@ impl crate::gui::ZaloGuiApp {
                                                     });
                                                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                                         let current_label = match self.settings.font_family.as_str() {
+                                                            "system" | "default" | "" => "Mặc định hệ thống",
+                                                            "bundled" | "be_vietnam_pro" => "Be Vietnam Pro",
                                                             "segoe_ui" | "segoe" => "Segoe UI",
                                                             "arial" => "Arial",
                                                             "tahoma" => "Tahoma",
                                                             "open_sans" => "Open Sans",
-                                                            _ => "Mặc định (Be Vietnam Pro)",
+                                                            _ => "Tùy chỉnh",
                                                         };
                                                         egui::ComboBox::from_id_salt("appearance_font_family_combo")
                                                             .selected_text(current_label)
                                                             .width(190.0)
                                                             .show_ui(ui, |ui| {
-                                                                if ui.selectable_value(&mut self.settings.font_family, "default".into(), "Mặc định (Be Vietnam Pro)").changed() {
+                                                                if ui.selectable_value(&mut self.settings.font_family, "system".into(), "Mặc định hệ thống").changed() {
+                                                                    font_changed = true;
+                                                                }
+                                                                if ui.selectable_value(&mut self.settings.font_family, "bundled".into(), "Be Vietnam Pro").changed() {
                                                                     font_changed = true;
                                                                 }
                                                                 if ui.selectable_value(&mut self.settings.font_family, "open_sans".into(), "Open Sans").changed() {
@@ -2202,14 +2222,14 @@ impl crate::gui::ZaloGuiApp {
                                                     ui.add_space(10.0);
                                                     ui.horizontal(|ui| {
                                                         if settings_btn_secondary(ui, "Khôi phục mặc định", pal).clicked() {
-                                                            self.settings.font_family = "default".into();
+                                                            self.settings.font_family = "system".into();
                                                             self.settings.font_scale = 1.0;
                                                             self.settings.custom_primary_color = None;
                                                             self.settings.custom_accent_color = None;
                                                             self.settings.custom_bubble_out_bg = None;
                                                             self.settings.custom_bubble_in_bg = None;
                                                             ui.ctx().set_zoom_factor(1.0);
-                                                            crate::gui::theme::setup_custom_fonts_with_choice(ui.ctx(), "default");
+                                                            crate::gui::theme::setup_custom_fonts_with_choice(ui.ctx(), "system");
                                                             self.theme_dirty = true;
                                                             self.settings.save();
                                                             ui.ctx().request_repaint();
@@ -2671,7 +2691,7 @@ impl crate::gui::ZaloGuiApp {
                                                                 }
                                                             }
                                                             self.thread_list_cache = None;
-                                                            self.show_toast("🔒 Đã khoá lại các cuộc trò chuyện ẩn");
+                                                            self.show_toast("Đã khoá lại các cuộc trò chuyện ẩn");
                                                         }
                                                         if settings_btn_danger(ui, "Tắt mã PIN", pal).clicked() {
                                                             self.open_hidden_pin_modal(HiddenPinAction::Disable);
@@ -3249,7 +3269,7 @@ impl crate::gui::ZaloGuiApp {
                                                     } else if self
                                                         .update_status
                                                         .starts_with("Lỗi")
-                                                        || self.update_status.starts_with("⚠️")
+                                                        || self.update_status.starts_with("Không")
                                                     {
                                                         ui.add_space(10.0);
                                                         ui.label(
@@ -3412,7 +3432,7 @@ impl crate::gui::ZaloGuiApp {
         }
         if trigger_phone_sync {
             self.phone_sync_progress = 0.05;
-            self.phone_sync_status = "📲 Đang gửi yêu cầu đồng bộ tin nhắn tới điện thoại…".into();
+            self.phone_sync_status = "Đang gửi yêu cầu đồng bộ tin nhắn tới điện thoại…".into();
             let threads = self.threads.clone();
             if let Some(tx) = WORKER_TX.get() {
                 let _ = tx.send(WorkerCmd::SyncPhoneMessages {
@@ -3420,7 +3440,7 @@ impl crate::gui::ZaloGuiApp {
                     send_phone_prompt: true,
                 });
             }
-            self.show_toast("📲 Đang yêu cầu đồng bộ tin nhắn từ điện thoại…");
+            self.show_toast("Đang yêu cầu đồng bộ tin nhắn từ điện thoại…");
             ctx.request_repaint();
         }
         if apply_proxy_now {
@@ -3441,14 +3461,14 @@ impl crate::gui::ZaloGuiApp {
         if spawn_multi_zalo {
             let profile = self.settings.multi_profile_name.trim().to_string();
             if profile.is_empty() {
-                self.show_toast("⚠️ Vui lòng nhập tên Profile (ví dụ: acc2)");
+                self.show_toast("Vui lòng nhập tên Profile (ví dụ: acc2)");
             } else if let Some(tx) = WORKER_TX.get() {
                 let _ = tx.send(WorkerCmd::LaunchMultiProfile {
                     profile: profile.clone(),
                     proxy: self.settings.proxy_url.trim().to_string(),
                 });
                 self.settings.save();
-                self.show_toast(format!("🚀 Đang mở cửa sổ Zalo mới (Profile: {profile})…"));
+                self.show_toast(format!("Đang mở cửa sổ Zalo mới (Profile: {profile})…"));
             }
         }
         if pick_dl_dir {

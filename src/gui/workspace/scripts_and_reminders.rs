@@ -604,7 +604,7 @@ impl ZaloGuiApp {
         match crate::audio::VoiceRecorder::start() {
             Ok(rec) => {
                 self.voice_recorder = Some(rec);
-                self.show_toast("🔴 Đang thu — bấm Gửi thoại để gửi, X để hủy");
+                self.show_toast("Đang thu âm — bấm Gửi thoại để gửi, X để hủy");
             }
             Err(e) => {
                 self.show_toast(format!("Không thu được: {e}"));

@@ -1,4 +1,5 @@
 use super::*;
+use crate::gui::components::hairline_bottom;
 
 impl crate::gui::ZaloGuiApp {
     pub(in crate::gui) fn render_doc_viewer_modal(
@@ -669,9 +670,8 @@ impl crate::gui::ZaloGuiApp {
             .order(egui::Order::Tooltip)
             .fixed_pos(toolbar_rect.min)
             .show(ctx, |ui| {
-                egui::Frame::none()
+                let top_resp = egui::Frame::none()
                     .fill(pal.bg_sidebar)
-                    .stroke(Stroke::new(1.0_f32, pal.border))
                     .inner_margin(Margin::symmetric(16.0, 6.0))
                     .show(ui, |ui| {
                         ui.set_min_size(Vec2::new(
@@ -796,7 +796,7 @@ impl crate::gui::ZaloGuiApp {
                                         .clicked()
                                     {
                                         if let Err(e) = open_external_url(&viewer.full_url) {
-                                            self.show_toast(format!("⚠️ {e}"));
+                                            self.show_toast(format!("Không mở được liên kết: {e}"));
                                         }
                                     }
 
@@ -880,7 +880,9 @@ impl crate::gui::ZaloGuiApp {
                                 }
                             });
                         });
-                    });
+                    })
+                    .response;
+                hairline_bottom(ui.painter(), top_resp.rect, pal);
             });
 
         if let Some(idx) = go_to.filter(|_| !should_close) {
@@ -1212,7 +1214,7 @@ impl crate::gui::ZaloGuiApp {
         if trigger_play {
             if let Some(ref cp) = viewer.cached_path {
                 let _ = super::messages::open_local_media_file(cp);
-                self.show_toast("🎬 Đang phát video bằng Windows Media Player…");
+                self.show_toast("Đang phát video bằng Windows Media Player…");
             } else {
                 viewer.play_on_download = true;
                 if let Some(tx) = WORKER_TX.get() {

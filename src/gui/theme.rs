@@ -35,6 +35,12 @@ pub(in crate::gui) const ICON_BTN_SM: f32 = 28.0;
 #[allow(dead_code)]
 pub(in crate::gui) const ICON_BTN_MD: f32 = 34.0;
 pub(in crate::gui) const NAV_BTN_SIZE: f32 = 42.0;
+#[doc(hidden)]
+pub const TITLEBAR_H: f32 = 36.0;
+#[doc(hidden)]
+pub const WORKSPACE_HEADER_H: f32 = 56.0;
+pub(in crate::gui) const NAV_RAIL_W: f32 = 60.0;
+pub(in crate::gui) const NAV_RAIL_COMPACT_W: f32 = 52.0;
 
 /// Canonical thread category tag colors shared across sidebar, thread rows, and forward modal.
 pub(in crate::gui) const THREAD_LABEL_COLORS: [(&str, Color32); 6] = [
@@ -115,6 +121,11 @@ impl ThemePalette {
     #[doc(hidden)]
     pub fn text_primary_color(&self) -> Color32 {
         self.text_primary
+    }
+
+    #[doc(hidden)]
+    pub fn surface_and_primary_tokens(&self) -> (Color32, Color32, Color32) {
+        (self.bg_chat_canvas, self.bg_elevated, self.primary)
     }
 
     #[doc(hidden)]
@@ -2085,7 +2096,8 @@ pub(super) fn setup_custom_fonts(ctx: &egui::Context) {
     setup_custom_fonts_with_choice(ctx, "default");
 }
 
-pub(super) fn build_font_definitions(font_choice: &str, with_cjk: bool) -> egui::FontDefinitions {
+#[doc(hidden)]
+pub fn build_font_definitions(font_choice: &str, with_cjk: bool) -> egui::FontDefinitions {
     let mut fonts = egui::FontDefinitions::default();
 
     const LUCIDE_BYTES: &[u8] = include_bytes!("../assets/fonts/lucide.ttf");
@@ -2108,8 +2120,46 @@ pub(super) fn build_font_definitions(font_choice: &str, with_cjk: bool) -> egui:
     use_bundled_emoji_font(&mut fonts);
 
     let mut selected_font_loaded = false;
+    let mut selected_semibold_loaded = false;
     let choice_norm = font_choice.trim().to_lowercase();
     match choice_norm.as_str() {
+        "system" | "default" | "" => {
+            let sys_regular = [
+                "C:\\Windows\\Fonts\\segoeui.ttf",
+                "/System/Library/Fonts/SFNS.ttf",
+                "/System/Library/Fonts/Supplemental/Arial.ttf",
+                "/usr/share/fonts/google-noto/NotoSans-Regular.ttf",
+                "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
+                "/usr/share/fonts/noto/NotoSans-Regular.ttf",
+                "/usr/share/fonts/truetype/ubuntu/Ubuntu-R.ttf",
+                "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            ];
+            if let Some(font_data) = super::os_ops::read_first_font(&sys_regular) {
+                fonts.font_data.insert(
+                    "selected_font".to_owned(),
+                    egui::FontData::from_owned(font_data),
+                );
+                selected_font_loaded = true;
+            }
+            let sys_semibold = [
+                "C:\\Windows\\Fonts\\seguisb.ttf",
+                "C:\\Windows\\Fonts\\segoeuib.ttf",
+                "/System/Library/Fonts/SFNS.ttf",
+                "/usr/share/fonts/google-noto/NotoSans-SemiBold.ttf",
+                "/usr/share/fonts/truetype/noto/NotoSans-SemiBold.ttf",
+                "/usr/share/fonts/noto/NotoSans-SemiBold.ttf",
+                "/usr/share/fonts/truetype/ubuntu/Ubuntu-B.ttf",
+                "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+            ];
+            if let Some(font_data) = super::os_ops::read_first_font(&sys_semibold) {
+                fonts.font_data.insert(
+                    "selected_font_semibold".to_owned(),
+                    egui::FontData::from_owned(font_data),
+                );
+                selected_semibold_loaded = true;
+            }
+        }
+        "bundled" | "be_vietnam_pro" => {}
         "segoe_ui" | "segoe" => {
             let candidates = [
                 "C:\\Windows\\Fonts\\segoeui.ttf",
@@ -2121,6 +2171,16 @@ pub(super) fn build_font_definitions(font_choice: &str, with_cjk: bool) -> egui:
                     egui::FontData::from_owned(font_data),
                 );
                 selected_font_loaded = true;
+            }
+            if let Some(sb_data) = super::os_ops::read_first_font(&[
+                "C:\\Windows\\Fonts\\seguisb.ttf",
+                "C:\\Windows\\Fonts\\segoeuib.ttf",
+            ]) {
+                fonts.font_data.insert(
+                    "selected_font_semibold".to_owned(),
+                    egui::FontData::from_owned(sb_data),
+                );
+                selected_semibold_loaded = true;
             }
         }
         "arial" => {
@@ -2165,8 +2225,8 @@ pub(super) fn build_font_definitions(font_choice: &str, with_cjk: bool) -> egui:
                 egui::FontData::from_static(OPEN_SANS_SEMIBOLD),
             );
             selected_font_loaded = true;
+            selected_semibold_loaded = true;
         }
-        "default" | "" => {}
         _custom_path => {
             if let Some(font_data) = super::os_ops::read_first_font(&[font_choice.trim()]) {
                 fonts.font_data.insert(
@@ -2177,6 +2237,7 @@ pub(super) fn build_font_definitions(font_choice: &str, with_cjk: bool) -> egui:
             }
         }
     }
+    let _ = selected_semibold_loaded;
 
     let font_candidates = [
         "C:\\Windows\\Fonts\\segoeui.ttf",
